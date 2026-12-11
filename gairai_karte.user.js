@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         外来カルテにツクシの文を入れる（前田）
 // @namespace    shinseikai
-// @version      2026.12.11.1
+// @version      2026.12.11.2
 // @description  ツクシの出力を、モバカルクリニックの外来カルテ（バイタル・診療記録）に入れる。前の＃は左の診療録から写す。保存は自分で押す。
 // @match        https://c1.movacal.net/*
 // @grant        none
@@ -342,8 +342,10 @@
     b.id = 'tukusi-gairai-btn';
     b.type = 'button';
     b.textContent = '外来カルテに入れる';
-    b.title = 'ツクシの文をコピーしてから押してください（版 2026.12.11.1）';
-    b.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:2147482000;background:#2b7a78;color:#fff;border:0;border-radius:6px;padding:10px 16px;font:bold 14px sans-serif;box-shadow:0 2px 8px rgba(0,0,0,.3);cursor:pointer;';
+    b.title = 'ツクシの文をコピーしてから押してください（版 2026.12.11.2）';
+    b.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:2147482000;background:#ff6a00;color:#fff;border:3px solid #fff;border-radius:10px;padding:12px 20px;font:bold 16px sans-serif;box-shadow:0 3px 12px rgba(0,0,0,.45);cursor:pointer;';
+    b.onmouseover = function () { b.style.background = '#e55300'; };
+    b.onmouseout = function () { b.style.background = '#ff6a00'; };
     b.addEventListener('click', function () { runCore(); });
     document.body.appendChild(b);
   }
