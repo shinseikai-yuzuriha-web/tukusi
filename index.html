@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ゆずりは ツクシの道具</title>
+<style>
+:root{--bg:#f6f8f8;--card:#fff;--ink:#1f2a2a;--sub:#5a6868;--accent:#2b7a78;--line:#d8e2e2}
+@media (prefers-color-scheme:dark){:root{--bg:#141a1a;--card:#1d2525;--ink:#e6eeee;--sub:#9fb0b0;--accent:#5fb3b0;--line:#2e3a3a}}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.7 "Hiragino Sans","Yu Gothic UI",Meiryo,sans-serif}
+main{max-width:760px;margin:0 auto;padding:24px 16px}
+h1{font-size:22px;margin:0 0 4px}.lead{color:var(--sub);margin:0 0 20px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px 18px;margin:0 0 14px}
+.card h2{font-size:17px;margin:0 0 6px}.card p{margin:4px 0}
+a.btn{display:inline-block;background:var(--accent);color:#fff;text-decoration:none;border-radius:6px;padding:8px 16px;font-weight:bold;margin-top:8px}
+.tag{display:inline-block;font-size:12px;border:1px solid var(--line);border-radius:999px;padding:0 8px;color:var(--sub);margin-left:6px}
+ol{padding-left:1.4em;margin:6px 0}
+</style></head><body><main>
+<h1>ツクシの道具（Tampermonkey）</h1>
+<p class="lead">一度入れると、ここのファイルを差し替えるだけで自動で新しい版になります。</p>
+
+<div class="card">
+<h2>外来カルテにツクシの文を入れる<span class="tag">前田外来</span></h2>
+<p>モバカルクリニックの右下に「外来カルテに入れる」ボタンが出ます。ツクシの文をコピーしてから押します。保存は自分で押します。</p>
+<a class="btn" href="gairai_karte.user.js">入れる・更新する</a>
+</div>
+
+<div class="card">
+<h2>ツクシ→モバカルクリニック入力<span class="tag">在宅・試作</span></h2>
+<p>前回カルテの＃と所見をもとに入れる版です。まだ本物の画面で確かめていません。外来PCには入れなくて大丈夫です。</p>
+<a class="btn" href="tukusi_movacal_clinic.user.js">入れる・更新する</a>
+</div>
+
+<div class="card">
+<h2>入れ方</h2>
+<ol>
+<li>Chrome に Tampermonkey が入っていることを確かめる（拡張機能の詳細で「ユーザー スクリプトを許可する」がオン）。</li>
+<li>上の緑のボタンを押す → Tampermonkey の画面で「インストール」（すでに入っていれば「更新」）。</li>
+<li>モバカルクリニックを開き直すと、ボタンが出ます。</li>
+</ol>
+<p>すぐ新しい版にしたいときは、Tampermonkey のダッシュボード →「ユーティリティ」ではなく、スクリプト一覧の上の「すべての更新を確認」を押します。</p>
+</div>
+</main></body></html>
