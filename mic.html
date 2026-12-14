@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>マイクのテスト</title>
+<style>
+:root{--bg:#f6f8f8;--card:#fff;--ink:#1f2a2a;--sub:#5a6868;--accent:#ff6a00;--ok:#1e8e3e;--ng:#c62828;--line:#d8e2e2;--track:#e7eeee}
+@media (prefers-color-scheme:dark){:root{--bg:#141a1a;--card:#1d2525;--ink:#e6eeee;--sub:#9fb0b0;--ok:#5bd07a;--ng:#ff7a7a;--line:#2e3a3a;--track:#2a3434}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.7 "Hiragino Sans","Yu Gothic UI",Meiryo,sans-serif}
+main{max-width:760px;margin:0 auto;padding:24px 16px}
+h1{font-size:24px;margin:0 0 4px}.lead{color:var(--sub);margin:0 0 18px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px;margin:0 0 14px}
+button{font:bold 18px sans-serif;border:0;border-radius:10px;padding:14px 26px;cursor:pointer;background:var(--accent);color:#fff}
+button.sub{background:var(--track);color:var(--ink);font-size:15px;padding:10px 18px}
+select{font-size:16px;padding:8px;width:100%;margin-top:6px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
+.meter{height:38px;background:var(--track);border-radius:10px;overflow:hidden;margin:14px 0 6px;position:relative}
+.bar{height:100%;width:0;background:linear-gradient(90deg,#7bc043,#ffb300,#ff6a00);transition:width .06s}
+.line{position:absolute;top:0;bottom:0;width:3px;background:var(--ink);opacity:.35}
+.status{font-size:22px;font-weight:bold;margin:8px 0 0}
+.ok{color:var(--ok)}.ng{color:var(--ng)}.wait{color:var(--sub)}
+.small{font-size:14px;color:var(--sub)}
+ol{padding-left:1.4em;margin:6px 0}li{margin:2px 0}
+.hidden{display:none}
+</style></head><body><main>
+<h1>マイクのテスト</h1>
+<p class="lead">このPCのマイクに声が入るかを確かめるページです。録音はしません。音はどこにも送りません。</p>
+
+<div class="card" id="startCard">
+<p>下のボタンを押すと、ブラウザが「マイクの使用を許可しますか」と聞いてきます。「<b>許可する</b>」を押してください。</p>
+<button id="start" type="button">マイクのテストを始める</button>
+</div>
+
+<div class="card hidden" id="testCard">
+<label for="dev"><b>使うマイク</b></label>
+<select id="dev"></select>
+<p class="small" style="margin:6px 0 0">USBマイクを使うときは、ここでそのマイクを選びます。</p>
+<div class="meter"><div class="bar" id="bar"></div><div class="line" style="left:12%"></div></div>
+<div class="small">声を出すと、バーが右に伸びます。縦の線を越えればOKです。</div>
+<p class="status wait" id="status">「あー」と声を出してみてください…</p>
+<p style="margin-top:14px"><button class="sub" id="stop" type="button">テストを終わる</button></p>
+</div>
+
+<div class="card hidden" id="errCard">
+<p class="status ng" id="errTitle"></p>
+<div id="errBody"></div>
+</div>
+
+<div class="card">
+<b>声が入らないとき</b>
+<ol>
+<li>上の「使うマイク」で、別のマイクを選んでみる</li>
+<li>USBマイクがしっかり挿さっているか、マイクにミュートのボタンがあればオフか</li>
+<li>Teams・Zoom など、マイクを使うほかのアプリを閉じる</li>
+<li>Windows の「設定」→「プライバシーとセキュリティ」→「マイク」で、アプリとデスクトップアプリのマイク使用がオン</li>
+<li>Windows の「設定」→「システム」→「サウンド」→「入力」で、使いたいマイクを選ぶ</li>
+<li>それでもだめなら、USBマイクを挿したまま <b>PCを再起動</b> して、もう一度このページで試す</li>
+</ol>
+<p class="small">このページで声が入れば、ツクシでも同じマイクを選べば入ります。ツクシの画面でも、住所の左の鍵のマーク →「マイク」が「許可」になっているか確かめてください。</p>
+</div>
+</main>
+<script>
+(function(){
+  var stream=null, ctx=null, raf=0, okShown=false;
+  var $=function(id){return document.getElementById(id);};
+  function show(id,on){$(id).classList.toggle('hidden',!on);}
+  function stopAll(){
+    cancelAnimationFrame(raf);
+    if(stream){stream.getTracks().forEach(function(t){t.stop();});stream=null;}
+    if(ctx){try{ctx.close();}catch(e){} ctx=null;}
+  }
+  function err(e){
+    stopAll(); show('testCard',false); show('errCard',true); show('startCard',true);
+    var n=(e&&e.name)||'', t, b;
+    if(n==='NotAllowedError'||n==='SecurityError'){t='マイクの使用が許可されていません';
+      b='<ol><li>住所の左の鍵（またはつまみ）のマーク →「マイク」を「許可」にする</li><li>ページを再読み込み（F5）して、もう一度「始める」</li><li>それでも聞かれないときは、Windows の「設定」→「プライバシーとセキュリティ」→「マイク」がオンか確かめる</li></ol>';}
+    else if(n==='NotFoundError'||n==='OverconstrainedError'){t='マイクが見つかりません';
+      b='<ol><li>USBマイクが挿さっているか確かめる（挿し直す）</li><li>挿したあと、ページを再読み込み（F5）</li><li>だめならPCを再起動</li></ol>';}
+    else if(n==='NotReadableError'||n==='AbortError'){t='マイクがほかで使われているか、うまく動いていません';
+      b='<ol><li>Teams・Zoom など、マイクを使うアプリを閉じる</li><li>USBマイクを挿し直す</li><li>だめなら <b>PCを再起動</b></li></ol>';}
+    else {t='マイクを使えませんでした';b='<p>PCを再起動して、もう一度試してください。（'+(n||'不明')+'）</p>';}
+    $('errTitle').textContent=t; $('errBody').innerHTML=b;
+  }
+  function listDevices(cur){
+    return navigator.mediaDevices.enumerateDevices().then(function(ds){
+      var sel=$('dev'); sel.innerHTML='';
+      ds.filter(function(d){return d.kind==='audioinput';}).forEach(function(d,i){
+        var o=document.createElement('option'); o.value=d.deviceId;
+        o.textContent=d.label||('マイク '+(i+1)); if(d.deviceId===cur) o.selected=true; sel.appendChild(o);
+      });
+    });
+  }
+  function begin(deviceId){
+    stopAll(); okShown=false;
+    $('status').className='status wait'; $('status').textContent='「あー」と声を出してみてください…';
+    var c={audio: deviceId?{deviceId:{exact:deviceId}}:true};
+    return navigator.mediaDevices.getUserMedia(c).then(function(s){
+      stream=s; show('startCard',false); show('errCard',false); show('testCard',true);
+      var cur=s.getAudioTracks()[0].getSettings().deviceId;
+      listDevices(cur);
+      var AC=window.AudioContext||window.webkitAudioContext; ctx=new AC();
+      var src=ctx.createMediaStreamSource(s), an=ctx.createAnalyser(); an.fftSize=1024; src.connect(an);
+      var buf=new Float32Array(an.fftSize), peakHold=0;
+      (function loop(){
+        an.getFloatTimeDomainData(buf);
+        var sum=0; for(var i=0;i<buf.length;i++) sum+=buf[i]*buf[i];
+        var rms=Math.sqrt(sum/buf.length);
+        var lvl=Math.min(1, rms*6);          // 0〜1 の目安
+        $('bar').style.width=(lvl*100).toFixed(1)+'%';
+        if(lvl>0.12){ peakHold++; }
+        if(peakHold>6 && !okShown){ okShown=true; $('status').className='status ok'; $('status').textContent='OK：声が入っています。このマイクで使えます。'; }
+        raf=requestAnimationFrame(loop);
+      })();
+      setTimeout(function(){ if(stream && !okShown){ $('status').className='status ng'; $('status').textContent='声が小さいか、入っていません。マイクを選び直すか、下の「声が入らないとき」を見てください。'; } },8000);
+    }).catch(err);
+  }
+  $('start').onclick=function(){
+    if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){ err({name:'Unsupported'}); return; }
+    begin(null);
+  };
+  $('dev').onchange=function(){ begin(this.value); };
+  $('stop').onclick=function(){ stopAll(); show('testCard',false); show('startCard',true); };
+})();
+</script>
+</body></html>
