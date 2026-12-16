@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ツクシ 録音して送る（前田）
 // @namespace    shinseikai
-// @version      2026.12.17.1
+// @version      2026.12.17.2
 // @description  ツクシの画面で録音し、そのまま音声アップロードへ送る。PCにファイルを保存しない（消す手間なし）。送ったあと「AI生成」は手で押す。
 // @match        https://tukusi.net/*
 // @grant        none
@@ -47,13 +47,19 @@
     XMLHttpRequest.prototype.open = function (m, url) { try { note(url, null); } catch (e) {} return oOpen.apply(this, arguments); };
     XMLHttpRequest.prototype.setRequestHeader = function (k, v) { try { if (k && k.toLowerCase() === 'authorization') AUTH = v; } catch (e) {} return oSet.apply(this, arguments); };
   } catch (e) {}
-  function fromUrl() {
+  function scan(qs) {
     try {
-      var q = new URLSearchParams(location.search);
-      if (!API.sub && q.get('subscription_id')) API.sub = q.get('subscription_id');
-      if (!API.storage && q.get('storage_id')) API.storage = q.get('storage_id');
-      if (!API.session && q.get('session_id')) API.session = q.get('session_id');
+      new URLSearchParams(qs).forEach(function (v, k) {
+        var kl = k.toLowerCase();
+        if (!API.sub && kl.indexOf('subscription') >= 0) API.sub = v;
+        else if (!API.storage && kl.indexOf('storage') >= 0) API.storage = v;
+        else if (!API.session && kl.indexOf('session') >= 0) API.session = v;
+      });
     } catch (e) {}
+  }
+  function fromUrl() {
+    scan(location.search);
+    if (location.hash && location.hash.indexOf('=') >= 0) scan(location.hash.replace(/^#/, ''));
   }
 
   // ---- 録音 ----
@@ -93,7 +99,7 @@
     } catch (e) {
       setState('idle');
       var m = (e && e.message) || '';
-      if (m === 'no-session') msg('送り先が分かりません。ツクシで患者さんを選び、録音の記録を開いてから押してください。', true);
+      if (m === 'no-session') msg('送り先が足りません（患者 ' + (API.sub ? '✓' : '×') + ' ／ 保存先 ' + (API.storage ? '✓' : '×') + ' ／ 記録 ' + (API.session ? '✓' : '×') + '）。ツクシで「新しい記録」を開いてから、もう一度押してください。', true);
       else if (m === 'no-auth') msg('ツクシのログインが読み取れません。ツクシの画面を一度操作してから、もう一度押してください。', true);
       else if (m.indexOf('http-') === 0) msg('送れませんでした（エラー ' + m.slice(5) + '）。もう一度試すか、手の「音声アップロード」で送ってください。', true);
       else msg('送れませんでした。手の「音声アップロード」で送ってください。', true);
