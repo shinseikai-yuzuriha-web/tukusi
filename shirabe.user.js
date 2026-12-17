@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ツクシ 録音して送る（前田）
 // @namespace    shinseikai
-// @version      2026.12.17.14
+// @version      2026.12.17.15
 // @description  再診/初診のワンクリックで、新しい記録・フォーマット選択・サマリー参照OFF・録音・アップロード・AI生成まで自動。コピーも1クリック。
 // @match        https://tukusi.net/*
 // @grant        none
@@ -24,76 +24,41 @@
     }
     return false;
   }
-  // ある要素から「1記録分のパネル」まで登る。
-  // ツクシの記録パネルは、隣に別の記録が並んでいる flex-none の枠。
-  // 「隣にも flex-none が並んでいる flex-none」で止めれば、複数記録をまとめた外側まで昇り過ぎない。
-  function recordPanel(el) {
-    var t = el, lastFN = null;
-    for (var i = 0; i < 24 && t && t.parentElement; i++) {
-      if (/flex-none/.test('' + (t.className || ''))) {
-        if (!lastFN) lastFN = t;
-        var ch = t.parentElement.children, sibs = 0;
-        for (var k = 0; k < ch.length; k++) { if (/flex-none/.test('' + (ch[k].className || ''))) sibs++; }
-        if (sibs >= 2) return t;   // 隣に別の記録がある ＝ これが1記録分の枠
-      }
-      t = t.parentElement;
-    }
-    // 予備：AI生成とフォーマットを両方含む最小の祖先
-    t = el;
-    for (var j = 0; j < 24 && t && t.querySelector; j++) {
-      if (t.querySelector('button[title="AI生成"]') && t.querySelector('div[class*="text-cyan-600"]')) return t;
-      t = t.parentElement;
-    }
-    return lastFN;
+  // ---- 「順番」で新しい記録を狙う（枠の形に頼らない）----
+  // 新しい記録は右端＝DOMの最後にできる。一番最後の AI生成 を基準に、
+  // そのすぐ前にあるフォーマット欄・サマリー参照を使えば、必ず同じ（新しい）記録になる。
+  function aFollowsB(a, b) { // a が b より後ろ（文書順）なら true
+    try { return !!(b.compareDocumentPosition(a) & 4); } catch (e) { return false; }
   }
-  // 今まさに録音を入れた記録パネルを特定する
-  function activePanel(name) {
-    // 1) 録音名（録音_... ）が表示されているパネル＝その録音の記録
-    if (name) {
-      var key = name.replace('.webm', '');
-      var els = document.querySelectorAll('div, span, p, li, a');
-      for (var i = 0; i < els.length; i++) {
-        if (els[i].children.length === 0 && ('' + els[i].textContent).indexOf(key) >= 0) {
-          var p = recordPanel(els[i]); if (p) return p;
-        }
-      }
-    }
-    // 2) 予備：新しい記録は右端（DOMの最後）にできるので、一番後ろの AI生成 の記録パネル
-    //    （clickAIgen も一番後ろの AI生成 を押すので、フォーマットと生成が必ず同じ記録になる）
-    var ais = document.querySelectorAll('button[title="AI生成"]');
-    if (ais.length) { var pp = recordPanel(ais[ais.length - 1]); if (pp) return pp; }
-    return document;
+  function lastAIgen() {
+    var bs = document.querySelectorAll('button[title="AI生成"]');
+    if (bs.length) return bs[bs.length - 1];
+    var all = document.querySelectorAll('button'), last = null;
+    for (var i = 0; i < all.length; i++) { if (('' + all[i].textContent).replace(/[\s　]/g, '') === 'AI生成') last = all[i]; }
+    return last;
   }
-  // そのパネルのフォーマット表示（今選ばれているフォーマット名）
-  function fmtLabel(root) {
-    root = root || document;
-    var all = root.querySelectorAll('div');
-    for (var i = 0; i < all.length; i++) {
-      var c = '' + (all[i].className || '');
-      if (/text-cyan-600/.test(c) && /(^|\s)block(\s|$)/.test(c)) {
-        var tx = ('' + all[i].textContent).replace(/[\s　]/g, '');
-        if (/ベース|サマリー|タグ/.test(tx)) continue; // サマリー選択は飛ばす
-        return tx;
-      }
-    }
-    return '';
-  }
-  // このパネル内の「フォーマットを選ぶ所」の候補（厳しめ→ゆるめの順に探す）。サマリー側は飛ばす。
-  function fmtCands(root) {
-    root = root || document;
-    var all = root.querySelectorAll('div'), strict = [], loose = [];
+  function nonSummaryCyans() { // フォーマット欄の候補（サマリー側は除く）
+    var all = document.querySelectorAll('div'), out = [];
     for (var i = 0; i < all.length; i++) {
       var c = '' + (all[i].className || '');
       if (!/text-cyan-600/.test(c)) continue;
-      var curtx = ('' + all[i].textContent).replace(/[\s　]/g, '');
-      if (/ベース|サマリー|タグ/.test(curtx)) continue;
-      loose.push(all[i]);
-      if (/(^|\s)relative(\s|$)/.test(c) && /(^|\s)block(\s|$)/.test(c)) strict.push(all[i]);
+      var tx = ('' + all[i].textContent).replace(/[\s　]/g, '');
+      if (/ベース|サマリー|タグ/.test(tx)) continue;
+      out.push(all[i]);
     }
-    return strict.length ? strict : loose;
+    return out;
   }
-  // メニューの中から目的のフォーマット項目を探す（li/role=option を優先、無ければ最小の一致要素）
-  function findFmtOption(want) {
+  // 新しい記録のフォーマット欄＝一番最後の AI生成 より前で、一番それに近いフォーマット欄
+  function newestFmtTrigger() {
+    var ai = lastAIgen(), cy = nonSummaryCyans(), best = null;
+    for (var i = 0; i < cy.length; i++) { if (!ai || !aFollowsB(cy[i], ai)) best = cy[i]; }
+    return best || (cy.length ? cy[cy.length - 1] : null);
+  }
+  function fmtLabel() { // 今の新しい記録のフォーマット名
+    var trig = newestFmtTrigger();
+    return trig ? ('' + trig.textContent).replace(/[\s　]/g, '') : '';
+  }
+  function findFmtOption(want) { // 開いたメニューから目的の項目を探す
     var li = document.querySelectorAll('li, [role="option"]'), best = null, bl = 1e9;
     for (var j = 0; j < li.length; j++) {
       var tx = ('' + li[j].textContent).replace(/[\s　]/g, '');
@@ -107,49 +72,36 @@
     }
     return best;
   }
-  async function selectFormat(kind, root) { // kind: '再診' or '初診' ／ root: その記録パネル
-    root = root || document;
+  async function selectFormat(kind) { // kind: '再診' or '初診'
     var want = ('前田外来' + kind).replace(/[\s　]/g, '');
-    var cands = fmtCands(root);
-    for (var t = 0; t < cands.length; t++) {
-      clickDeep(cands[t]);           // メニューを開く
-      await sleep(340);
-      var opt = findFmtOption(want);
-      if (opt) { clickDeep(opt); await sleep(200); return true; }
-      clickDeep(cands[t]);           // 閉じて次へ
-      await sleep(120);
-    }
-    // 診断用：何が見えていたかを控える（外れたときに原因を特定できるように）
-    try {
-      var info = cands.map(function (e) { return ('' + e.textContent).replace(/\s+/g, ' ').slice(0, 30); });
-      window.__tukusiDiag = { want: want, candCount: cands.length, candTexts: info };
-      console.log('[ツクシ録音] フォーマット候補:', JSON.stringify(window.__tukusiDiag));
-    } catch (e) {}
+    var trig = newestFmtTrigger();
+    if (!trig) { try { window.__tukusiDiag = { reason: 'cyanなし', cyan: nonSummaryCyans().length, ai: !!lastAIgen() }; console.log('[ツクシ録音]', JSON.stringify(window.__tukusiDiag)); } catch (e) {} return false; }
+    clickDeep(trig); await sleep(360);            // メニューを開く
+    var opt = findFmtOption(want);
+    if (opt) { clickDeep(opt); await sleep(220); return true; }
+    clickDeep(trig); await sleep(120);            // 閉じる
+    try { window.__tukusiDiag = { reason: '項目なし', want: want, trig: ('' + trig.textContent).replace(/\s+/g, ' ').slice(0, 30) }; console.log('[ツクシ録音]', JSON.stringify(window.__tukusiDiag)); } catch (e) {}
     return false;
   }
-  // 失敗したときに、その記録のフォーマット一覧を開いておく（先生が選ぶだけにする）
-  async function openFormatMenu(root) {
-    var cands = fmtCands(root);
-    if (cands.length) { clickDeep(cands[cands.length - 1]); await sleep(150); return true; }
+  // 失敗したとき、新しい記録のフォーマット一覧を開いておく（先生が選ぶだけにする）
+  async function openFormatMenu() {
+    var trig = newestFmtTrigger();
+    if (trig) { clickDeep(trig); await sleep(150); return true; }
     return false;
   }
-  function summaryOff(root) {
-    root = root || document;
-    var ins = root.querySelectorAll('input[name="autoSaver"]');
-    for (var i = 0; i < ins.length; i++) {
-      if (ins[i].checked) {
-        var lab = (ins[i].closest && ins[i].closest('label')) || ins[i].parentElement || ins[i];
-        try { lab.click(); } catch (e) {}
-      }
+  // 新しい記録のサマリー参照をOFF（一番最後の AI生成 の直前にあるトグル）
+  function summaryOff() {
+    var ai = lastAIgen(), ins = document.querySelectorAll('input[name="autoSaver"]'), target = null;
+    for (var i = 0; i < ins.length; i++) { if (!ai || !aFollowsB(ins[i], ai)) target = ins[i]; }
+    if (!target && ins.length) target = ins[ins.length - 1];
+    if (target && target.checked) {
+      var lab = (target.closest && target.closest('label')) || target.parentElement || target;
+      try { lab.click(); } catch (e) {}
     }
   }
-  function clickAIgen(root) {
-    root = root || document;
-    var bs = root.querySelectorAll('button[title="AI生成"]');
-    if (bs.length) { clickDeep(bs[bs.length - 1]); return true; }
-    var all = root.querySelectorAll('button'), last = null;
-    for (var i = 0; i < all.length; i++) { if (('' + all[i].textContent).replace(/[\s　]/g, '') === 'AI生成') last = all[i]; }
-    if (last) { clickDeep(last); return true; }
+  function clickAIgen() { // 一番最後の AI生成（＝新しい記録）
+    var b = lastAIgen();
+    if (b) { clickDeep(b); return true; }
     return false;
   }
 
@@ -162,10 +114,14 @@
     if (state !== 'idle') return;
     activeKind = kind;
     setState('setup');
-    msg('準備中…（新しい記録）', false);
+    msg('準備中…（新しい記録・フォーマット）', false);
     try {
       clickNewRecord();   // 録音を新しい記録に入れる（溜めない）
       await sleep(900);
+      // 録音を始める前にフォーマットを変える（すぐ見える・安心）。失敗しても録音は続け、止めたあとに再挑戦。
+      await selectFormat(kind);
+      await sleep(250);
+      if (fmtLabel().indexOf('前田外来') >= 0) summaryOff();
     } catch (e) {}
     try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
     catch (e) { setState('idle'); msg('マイクが使えませんでした。マイクのテストページで確かめてください。', true); return; }
@@ -194,27 +150,23 @@
     var name;
     try { name = deliver(blob); }
     catch (e) { setState('idle'); msg('音声を渡せませんでした。手の「音声アップロード」で送ってください。', true); return; }
-    // アップロードが済んで記録に出たら、その記録を狙ってフォーマットを変え、AI生成を押す
+    // アップロードが済んだら、フォーマットを最終確認（開始時に変わっていなければここで再挑戦）してからAI生成
     msg('送っています…（アップロードを確認中）', false);
     var ok = await waitUploaded(name, 30000);
     await sleep(400);
-    // 今まさに録音を入れた記録パネルを特定（録音名を目印にする）
-    var panel = activePanel(name);
-    // そのパネルのフォーマットを前田外来◯◯に変える
-    var okFmt = await selectFormat(activeKind, panel);
-    await sleep(300);
-    var now = fmtLabel(panel);
-    if (!okFmt || now.indexOf('前田外来') < 0) {
-      // 自動で変えられなかった → SOAP等で生成されると困るので、生成しない。
-      // 先生が選ぶだけで済むよう、その記録のフォーマット一覧を開いておく。
-      try { await openFormatMenu(panel); } catch (e) {}
+    if (fmtLabel().indexOf('前田外来') < 0) {   // まだ前田外来になっていなければ、もう一度
+      await selectFormat(activeKind);
+      await sleep(300);
+    }
+    if (fmtLabel().indexOf('前田外来') < 0) {   // それでもダメ → 生成せず、一覧を開いて知らせる
+      try { await openFormatMenu(); } catch (e) {}
       setState('idle');
-      msg('⚠️ フォーマットの一覧を開きました。『前田外来' + activeKind + '』を押してから、AI生成を押してください。（録音は送れています）', true);
+      msg('⚠️ フォーマットを自動で変えられませんでした。新しい記録の「フォーマット」で『前田外来' + activeKind + '』を選んでから、AI生成を押してください。（録音は送れています）', true);
       return;
     }
-    summaryOff(panel);
+    summaryOff();
     await sleep(200);
-    clickAIgen(panel);
+    clickAIgen();
     setState('idle');
     if (ok) msg('フォーマット：前田外来' + activeKind + '／ AI生成を始めました。出力が出たら「📋 コピー」を押してください。', false);
     else msg('フォーマット：前田外来' + activeKind + '／ AI生成を押しました（アップロードの確認はできませんでした）。出力を確かめてください。', false);
