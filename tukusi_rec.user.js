@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ツクシ 録音して送る（前田）
 // @namespace    shinseikai
-// @version      2026.12.17.3
+// @version      2026.12.17.4
 // @description  ツクシの画面で録音し、ツクシ自身の「音声アップロード」へそのまま渡す。PCにファイルを保存しない（消す手間なし）。送ったあと「AI生成」は手で押す。
 // @match        https://tukusi.net/*
 // @grant        none
@@ -19,6 +19,7 @@
   function elapsed() { var s = Math.floor((Date.now() - startTs) / 1000); return Math.floor(s / 60) + ':' + two(s % 60); }
 
   async function start() {
+    if (box) box.style.display = 'none';
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     } catch (e) { msg('マイクが使えませんでした。マイクのテストページで確かめてください。', true); return; }
@@ -45,12 +46,12 @@
     setState('send');
     try {
       deliver(blob);
-      setState('idle');
-      msg('ツクシに渡しました。アップロードが終わるのを待って、「AI生成」を押してください。（録音はPCに保存していません）', false);
+      setState('done');
+      msg('✅ ツクシに渡しました。\nこのあと「AI生成」を押してください。', false);
     } catch (e) {
       setState('idle');
-      if (e && e.message === 'no-input') msg('音声アップロードの場所が見つかりませんでした。手の「音声アップロード」で送ってください。', true);
-      else msg('渡せませんでした。手の「音声アップロード」で送ってください。', true);
+      if (e && e.message === 'no-input') msg('⚠ 音声アップロードの場所が見つかりませんでした。手の「音声アップロード」で送ってください。', true);
+      else msg('⚠ 渡せませんでした。手の「音声アップロード」で送ってください。', true);
     }
   }
 
@@ -86,29 +87,27 @@
     if (s === 'idle') { btn.textContent = '● 録音して送る'; btn.style.background = '#1a7f4b'; btn.disabled = false; }
     else if (s === 'rec') { btn.style.background = '#c62828'; btn.disabled = false; }
     else if (s === 'send') { btn.textContent = '送っています…'; btn.style.background = '#8a8a8a'; btn.disabled = true; }
+    else if (s === 'done') { btn.textContent = '✅ 送れました'; btn.style.background = '#1a7f4b'; btn.disabled = false; setTimeout(function () { if (state === 'done') setState('idle'); }, 12000); }
   }
   function msg(text, isErr) {
     if (!box) return;
     box.style.display = 'block';
-    box.style.borderColor = isErr ? '#c62828' : '#1a7f4b';
-    box.style.color = isErr ? '#8a1a1a' : '#14532d';
+    box.style.background = isErr ? '#c62828' : '#1a7f4b';
     box.textContent = text;
     clearTimeout(box._t);
-    if (!isErr) box._t = setTimeout(function () { box.style.display = 'none'; }, 9000);
+    box._t = setTimeout(function () { box.style.display = 'none'; }, isErr ? 20000 : 14000);
   }
   function addUI() {
     if (document.getElementById('tukusi-rec-wrap') || !document.body) return;
-    var wrap = document.createElement('div');
-    wrap.id = 'tukusi-rec-wrap';
-    wrap.style.cssText = 'position:fixed;left:16px;bottom:16px;z-index:2147482000;font-family:sans-serif;';
     btn = document.createElement('button');
+    btn.id = 'tukusi-rec-btn';
     btn.type = 'button';
-    btn.style.cssText = 'display:block;border:3px solid #fff;border-radius:12px;padding:14px 22px;font:bold 18px sans-serif;color:#fff;cursor:pointer;box-shadow:0 3px 12px rgba(0,0,0,.4);';
-    btn.onclick = function () { if (state === 'idle') start(); else if (state === 'rec') stop(); };
+    btn.style.cssText = 'position:fixed;left:16px;bottom:16px;z-index:2147482000;border:3px solid #fff;border-radius:12px;padding:14px 22px;font:bold 18px sans-serif;color:#fff;cursor:pointer;box-shadow:0 3px 12px rgba(0,0,0,.4);';
+    btn.onclick = function () { if (state === 'idle' || state === 'done') start(); else if (state === 'rec') stop(); };
     box = document.createElement('div');
-    box.style.cssText = 'display:none;max-width:340px;margin-top:8px;background:#fff;border:2px solid #1a7f4b;border-radius:9px;padding:9px 12px;font:14px/1.5 sans-serif;box-shadow:0 2px 8px rgba(0,0,0,.25);';
-    wrap.appendChild(btn); wrap.appendChild(box);
-    document.body.appendChild(wrap);
+    box.id = 'tukusi-rec-wrap';
+    box.style.cssText = 'display:none;position:fixed;left:16px;bottom:78px;z-index:2147482001;max-width:380px;color:#fff;border:3px solid #fff;border-radius:11px;padding:14px 18px;font:bold 17px/1.5 sans-serif;white-space:pre-line;box-shadow:0 4px 16px rgba(0,0,0,.45);';
+    document.body.appendChild(btn); document.body.appendChild(box);
     setState('idle');
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', addUI);
