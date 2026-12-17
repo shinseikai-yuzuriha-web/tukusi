@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ツクシ 録音して送る（前田）
 // @namespace    shinseikai
-// @version      2026.12.17.13
+// @version      2026.12.17.14
 // @description  再診/初診のワンクリックで、新しい記録・フォーマット選択・サマリー参照OFF・録音・アップロード・AI生成まで自動。コピーも1クリック。
 // @match        https://tukusi.net/*
 // @grant        none
@@ -24,14 +24,27 @@
     }
     return false;
   }
-  // ある要素から、AI生成ボタンとフォーマット選択の両方を含む「記録パネル全体」まで登る
+  // ある要素から「1記録分のパネル」まで登る。
+  // ツクシの記録パネルは、隣に別の記録が並んでいる flex-none の枠。
+  // 「隣にも flex-none が並んでいる flex-none」で止めれば、複数記録をまとめた外側まで昇り過ぎない。
   function recordPanel(el) {
-    var t = el;
-    for (var i = 0; i < 24 && t && t.querySelector; i++) {
+    var t = el, lastFN = null;
+    for (var i = 0; i < 24 && t && t.parentElement; i++) {
+      if (/flex-none/.test('' + (t.className || ''))) {
+        if (!lastFN) lastFN = t;
+        var ch = t.parentElement.children, sibs = 0;
+        for (var k = 0; k < ch.length; k++) { if (/flex-none/.test('' + (ch[k].className || ''))) sibs++; }
+        if (sibs >= 2) return t;   // 隣に別の記録がある ＝ これが1記録分の枠
+      }
+      t = t.parentElement;
+    }
+    // 予備：AI生成とフォーマットを両方含む最小の祖先
+    t = el;
+    for (var j = 0; j < 24 && t && t.querySelector; j++) {
       if (t.querySelector('button[title="AI生成"]') && t.querySelector('div[class*="text-cyan-600"]')) return t;
       t = t.parentElement;
     }
-    return null;
+    return lastFN;
   }
   // 今まさに録音を入れた記録パネルを特定する
   function activePanel(name) {
@@ -45,14 +58,11 @@
         }
       }
     }
-    // 2) 予備：記録パネル（AI生成を含む）のうち、画面の一番右に見えているもの（＝新しい記録）
-    var ais = document.querySelectorAll('button[title="AI生成"]'), best = null, bestL = -1e9, vw = window.innerWidth;
-    for (var j = 0; j < ais.length; j++) {
-      var pp = recordPanel(ais[j]); if (!pp) continue;
-      var r = pp.getBoundingClientRect();
-      if (r.right > 40 && r.left < vw - 40 && r.left > bestL) { bestL = r.left; best = pp; }
-    }
-    return best || document;
+    // 2) 予備：新しい記録は右端（DOMの最後）にできるので、一番後ろの AI生成 の記録パネル
+    //    （clickAIgen も一番後ろの AI生成 を押すので、フォーマットと生成が必ず同じ記録になる）
+    var ais = document.querySelectorAll('button[title="AI生成"]');
+    if (ais.length) { var pp = recordPanel(ais[ais.length - 1]); if (pp) return pp; }
+    return document;
   }
   // そのパネルのフォーマット表示（今選ばれているフォーマット名）
   function fmtLabel(root) {
