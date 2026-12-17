@@ -1,286 +1,44 @@
 // ==UserScript==
-// @name         ツクシ 録音して送る（前田）
+// @name         ツクシ フォーマットを調べる（一時用）
 // @namespace    shinseikai
-// @version      2026.12.17.15
-// @description  再診/初診のワンクリックで、新しい記録・フォーマット選択・サマリー参照OFF・録音・アップロード・AI生成まで自動。コピーも1クリック。
+// @version      2026.12.17.6
+// @description  録音する側（audio-upload）と同じパネルのフォーマットを特定する。調べ終わったら消してよい。
 // @match        https://tukusi.net/*
 // @grant        none
 // @run-at       document-idle
-// @updateURL    https://shinseikai-yuzuriha-web.github.io/tukusi/tukusi_rec.user.js
-// @downloadURL  https://shinseikai-yuzuriha-web.github.io/tukusi/tukusi_rec.user.js
 // ==/UserScript==
-// 患者の声はこのPCとツクシの中だけで扱います。録音はPCに保存しません。
 (function () {
   'use strict';
-  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
-  function clickDeep(el) { if (el) { try { el.click(); } catch (e) {} } }  // 1回だけ押す（React はバブリングで拾う）
-  function leaf(el) { return el.children.length === 0 ? (el.textContent || '') : ''; }
-
-  // ---- ツクシ側の操作 ----
-  function clickNewRecord() {
-    var els = document.querySelectorAll('button, a, span, div');
-    for (var i = 0; i < els.length; i++) {
-      if (leaf(els[i]).replace(/[\s　]/g, '') === '新しい記録') { clickDeep(els[i]); return true; }
-    }
-    return false;
+  function chain(el) { var a = [], t = el; for (var i = 0; i < 7 && t && t.tagName; i++) { a.push(t.tagName + (t.id ? '#' + t.id : '') + (t.className ? '.' + ('' + t.className).trim().replace(/\s+/g, '.').slice(0, 26) : '')); t = t.parentElement; } return a.join(' < '); }
+  function panel(el) { var t = el; for (var i = 0; i < 10 && t; i++) { if (/flex-none/.test('' + (t.className || ''))) return t; t = t.parentElement; } return null; }
+  function addBtn() {
+    if (document.getElementById('shirabe-btn') || !document.body) return;
+    var b = document.createElement('button'); b.id = 'shirabe-btn'; b.type = 'button'; b.textContent = 'フォーマットを調べる';
+    b.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:2147483000;background:#6a1b9a;color:#fff;border:3px solid #fff;border-radius:10px;padding:12px 18px;font:bold 16px sans-serif;box-shadow:0 3px 12px rgba(0,0,0,.4);cursor:pointer;';
+    b.onclick = run; document.body.appendChild(b);
   }
-  // ---- 「順番」で新しい記録を狙う（枠の形に頼らない）----
-  // 新しい記録は右端＝DOMの最後にできる。一番最後の AI生成 を基準に、
-  // そのすぐ前にあるフォーマット欄・サマリー参照を使えば、必ず同じ（新しい）記録になる。
-  function aFollowsB(a, b) { // a が b より後ろ（文書順）なら true
-    try { return !!(b.compareDocumentPosition(a) & 4); } catch (e) { return false; }
-  }
-  function lastAIgen() {
-    var bs = document.querySelectorAll('button[title="AI生成"]');
-    if (bs.length) return bs[bs.length - 1];
-    var all = document.querySelectorAll('button'), last = null;
-    for (var i = 0; i < all.length; i++) { if (('' + all[i].textContent).replace(/[\s　]/g, '') === 'AI生成') last = all[i]; }
-    return last;
-  }
-  function nonSummaryCyans() { // フォーマット欄の候補（サマリー側は除く）
-    var all = document.querySelectorAll('div'), out = [];
-    for (var i = 0; i < all.length; i++) {
-      var c = '' + (all[i].className || '');
-      if (!/text-cyan-600/.test(c)) continue;
-      var tx = ('' + all[i].textContent).replace(/[\s　]/g, '');
-      if (/ベース|サマリー|タグ/.test(tx)) continue;
-      out.push(all[i]);
-    }
-    return out;
-  }
-  // 新しい記録のフォーマット欄＝一番最後の AI生成 より前で、一番それに近いフォーマット欄
-  function newestFmtTrigger() {
-    var ai = lastAIgen(), cy = nonSummaryCyans(), best = null;
-    for (var i = 0; i < cy.length; i++) { if (!ai || !aFollowsB(cy[i], ai)) best = cy[i]; }
-    return best || (cy.length ? cy[cy.length - 1] : null);
-  }
-  function fmtLabel() { // 今の新しい記録のフォーマット名
-    var trig = newestFmtTrigger();
-    return trig ? ('' + trig.textContent).replace(/[\s　]/g, '') : '';
-  }
-  function findFmtOption(want) { // 開いたメニューから目的の項目を探す
-    var li = document.querySelectorAll('li, [role="option"]'), best = null, bl = 1e9;
-    for (var j = 0; j < li.length; j++) {
-      var tx = ('' + li[j].textContent).replace(/[\s　]/g, '');
-      if (tx.indexOf(want) >= 0 && tx.length < bl) { bl = tx.length; best = li[j]; }
-    }
-    if (best) return best;
-    var all = document.querySelectorAll('li,[role="option"],a,span,div,p');
-    for (var k = 0; k < all.length; k++) {
-      var t2 = ('' + all[k].textContent).replace(/[\s　]/g, '');
-      if (t2.indexOf(want) >= 0 && t2.length < bl) { bl = t2.length; best = all[k]; }
-    }
-    return best;
-  }
-  async function selectFormat(kind) { // kind: '再診' or '初診'
-    var want = ('前田外来' + kind).replace(/[\s　]/g, '');
-    var trig = newestFmtTrigger();
-    if (!trig) { try { window.__tukusiDiag = { reason: 'cyanなし', cyan: nonSummaryCyans().length, ai: !!lastAIgen() }; console.log('[ツクシ録音]', JSON.stringify(window.__tukusiDiag)); } catch (e) {} return false; }
-    clickDeep(trig); await sleep(360);            // メニューを開く
-    var opt = findFmtOption(want);
-    if (opt) { clickDeep(opt); await sleep(220); return true; }
-    clickDeep(trig); await sleep(120);            // 閉じる
-    try { window.__tukusiDiag = { reason: '項目なし', want: want, trig: ('' + trig.textContent).replace(/\s+/g, ' ').slice(0, 30) }; console.log('[ツクシ録音]', JSON.stringify(window.__tukusiDiag)); } catch (e) {}
-    return false;
-  }
-  // 失敗したとき、新しい記録のフォーマット一覧を開いておく（先生が選ぶだけにする）
-  async function openFormatMenu() {
-    var trig = newestFmtTrigger();
-    if (trig) { clickDeep(trig); await sleep(150); return true; }
-    return false;
-  }
-  // 新しい記録のサマリー参照をOFF（一番最後の AI生成 の直前にあるトグル）
-  function summaryOff() {
-    var ai = lastAIgen(), ins = document.querySelectorAll('input[name="autoSaver"]'), target = null;
-    for (var i = 0; i < ins.length; i++) { if (!ai || !aFollowsB(ins[i], ai)) target = ins[i]; }
-    if (!target && ins.length) target = ins[ins.length - 1];
-    if (target && target.checked) {
-      var lab = (target.closest && target.closest('label')) || target.parentElement || target;
-      try { lab.click(); } catch (e) {}
-    }
-  }
-  function clickAIgen() { // 一番最後の AI生成（＝新しい記録）
-    var b = lastAIgen();
-    if (b) { clickDeep(b); return true; }
-    return false;
-  }
-
-  // ---- 録音（メモリの中だけ。PCに保存しない） ----
-  var rec = null, chunks = [], stream = null, startTs = 0, timer = 0, state = 'idle', activeKind = '';
-  function two(n) { return (n < 10 ? '0' : '') + n; }
-  function elapsed() { var s = Math.floor((Date.now() - startTs) / 1000); return Math.floor(s / 60) + ':' + two(s % 60); }
-
-  async function start(kind) {
-    if (state !== 'idle') return;
-    activeKind = kind;
-    setState('setup');
-    msg('準備中…（新しい記録・フォーマット）', false);
-    try {
-      clickNewRecord();   // 録音を新しい記録に入れる（溜めない）
-      await sleep(900);
-      // 録音を始める前にフォーマットを変える（すぐ見える・安心）。失敗しても録音は続け、止めたあとに再挑戦。
-      await selectFormat(kind);
-      await sleep(250);
-      if (fmtLabel().indexOf('前田外来') >= 0) summaryOff();
-    } catch (e) {}
-    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
-    catch (e) { setState('idle'); msg('マイクが使えませんでした。マイクのテストページで確かめてください。', true); return; }
-    chunks = [];
-    var opt = {};
-    try { if (window.MediaRecorder && MediaRecorder.isTypeSupported('audio/webm;codecs=opus')) opt = { mimeType: 'audio/webm;codecs=opus' }; } catch (e) {}
-    try { rec = new MediaRecorder(stream, opt); } catch (e) { try { rec = new MediaRecorder(stream); } catch (e2) { setState('idle'); msg('このブラウザでは録音できませんでした。', true); return; } }
-    rec.ondataavailable = function (e) { if (e.data && e.data.size) chunks.push(e.data); };
-    rec.onstop = onStop;
-    rec.start();
-    startTs = Date.now();
-    setState('rec');
-    box && (box.style.display = 'none');
-    timer = setInterval(updateRecLabel, 500);
-  }
-  function stop() {
-    clearInterval(timer);
-    try { rec && rec.state !== 'inactive' && rec.stop(); } catch (e) {}
-    try { stream && stream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) {}
-  }
-  async function onStop() {
-    var blob = new Blob(chunks, { type: 'audio/webm' });
-    chunks = [];
-    if (blob.size < 2000) { setState('idle'); msg('録音がとても短いか、音が入っていませんでした。もう一度録ってください。', true); return; }
-    setState('send');
-    var name;
-    try { name = deliver(blob); }
-    catch (e) { setState('idle'); msg('音声を渡せませんでした。手の「音声アップロード」で送ってください。', true); return; }
-    // アップロードが済んだら、フォーマットを最終確認（開始時に変わっていなければここで再挑戦）してからAI生成
-    msg('送っています…（アップロードを確認中）', false);
-    var ok = await waitUploaded(name, 30000);
-    await sleep(400);
-    if (fmtLabel().indexOf('前田外来') < 0) {   // まだ前田外来になっていなければ、もう一度
-      await selectFormat(activeKind);
-      await sleep(300);
-    }
-    if (fmtLabel().indexOf('前田外来') < 0) {   // それでもダメ → 生成せず、一覧を開いて知らせる
-      try { await openFormatMenu(); } catch (e) {}
-      setState('idle');
-      msg('⚠️ フォーマットを自動で変えられませんでした。新しい記録の「フォーマット」で『前田外来' + activeKind + '』を選んでから、AI生成を押してください。（録音は送れています）', true);
-      return;
-    }
-    summaryOff();
-    await sleep(200);
-    clickAIgen();
-    setState('idle');
-    if (ok) msg('フォーマット：前田外来' + activeKind + '／ AI生成を始めました。出力が出たら「📋 コピー」を押してください。', false);
-    else msg('フォーマット：前田外来' + activeKind + '／ AI生成を押しました（アップロードの確認はできませんでした）。出力を確かめてください。', false);
-  }
-  function waitUploaded(name, ms) {
-    return new Promise(function (resolve) {
-      var t0 = Date.now();
-      var iv = setInterval(function () {
-        var hit = false;
-        try {
-          var all = document.querySelectorAll('*');
-          for (var i = 0; i < all.length; i++) { if (all[i].children.length === 0 && ('' + all[i].textContent).indexOf(name.replace('.webm', '')) >= 0) { hit = true; break; } }
-        } catch (e) {}
-        if (hit) { clearInterval(iv); resolve(true); }
-        else if (Date.now() - t0 > ms) { clearInterval(iv); resolve(false); }
-      }, 600);
-    });
-  }
-  function deliver(blob) {
-    var inp = document.getElementById('audio-upload') || (function () {
-      var l = document.querySelectorAll('input[type=file]');
-      for (var i = 0; i < l.length; i++) { var a = (l[i].accept || '').toLowerCase(); if (a.indexOf('webm') >= 0 || a.indexOf('.mp3') >= 0) return l[i]; }
-      return null;
-    })();
-    if (!inp) throw new Error('no-input');
-    var d = new Date();
-    var name = '録音_' + d.getFullYear() + two(d.getMonth() + 1) + two(d.getDate()) + '_' + two(d.getHours()) + two(d.getMinutes()) + two(d.getSeconds()) + '.webm';
-    var file = new File([blob], name, { type: 'audio/webm' });
-    var dt = new DataTransfer();
-    dt.items.add(file);
-    inp.files = dt.files;
-    inp.dispatchEvent(new Event('input', { bubbles: true }));
-    inp.dispatchEvent(new Event('change', { bubbles: true }));
-    return name;
-  }
-
-  // ---- コピー（出力の文をクリップボードへ。ドラッグなし） ----
-  function grabNote() {
-    var best = null, bl = 1e9;
-    var all = document.querySelectorAll('div, section, article, pre, p');
-    for (var i = 0; i < all.length; i++) {
-      var tx = all[i].innerText || '';
-      if (/A\/P/.test(tx) && /血圧|体温|バイタル/.test(tx) && (/【説明|現在の処方|継続|処方/.test(tx)) && tx.length < 3000) {
-        if (tx.length < bl) { bl = tx.length; best = tx; }
+  function run() {
+    var out = {};
+    var ai = document.querySelector('button[title="AI生成"]');
+    var aiPanel = ai ? panel(ai) : null;
+    out.aiPanel = aiPanel ? chain(aiPanel) : '(なし)';
+    // フォーマットらしい選ぶ所（text-cyan-600 block relative）。サマリーは除く。
+    var fmts = [], ds = document.querySelectorAll('div');
+    for (var i = 0; i < ds.length; i++) {
+      var c = '' + (ds[i].className || '');
+      if (/text-cyan-600/.test(c) && /(^|\s)relative(\s|$)/.test(c) && /(^|\s)block(\s|$)/.test(c)) {
+        var tx = ('' + ds[i].textContent).trim().slice(0, 24);
+        if (/ベース|サマリー|タグ/.test(tx)) continue;
+        var pp = panel(ds[i]);
+        fmts.push({ text: tx, inAIpanel: !!(pp && aiPanel && pp === aiPanel), where: chain(ds[i]) });
       }
     }
-    return best ? best.replace(/\u00a0/g, ' ').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim() : null;
+    out.formats = fmts;
+    var box = document.getElementById('shirabe-box') || document.createElement('div');
+    box.id = 'shirabe-box';
+    box.style.cssText = 'position:fixed;right:16px;bottom:70px;z-index:2147483001;max-width:620px;max-height:72vh;overflow:auto;background:#fff;border:3px solid #6a1b9a;border-radius:10px;padding:12px;font:12px/1.5 monospace;white-space:pre-wrap;color:#222;box-shadow:0 4px 16px rgba(0,0,0,.4);';
+    box.textContent = JSON.stringify(out, null, 1);
+    document.body.appendChild(box);
   }
-  async function copyNote() {
-    var note = grabNote();
-    if (!note) { msg('出力が見つかりませんでした。AI生成が終わってから押してください。', true); return; }
-    var done = false;
-    try { if (navigator.clipboard && navigator.clipboard.writeText) { await navigator.clipboard.writeText(note); done = true; } } catch (e) {}
-    if (!done) {
-      try {
-        var ta = document.createElement('textarea'); ta.value = note; ta.style.position = 'fixed'; ta.style.opacity = '0';
-        document.body.appendChild(ta); ta.select(); document.execCommand('copy'); document.body.removeChild(ta); done = true;
-      } catch (e) {}
-    }
-    if (done) msg('コピーしました。モバカルクリニックで「外来カルテに入れる」を押してください。', false);
-    else msg('コピーできませんでした。出力をドラッグしてコピーしてください。', true);
-  }
-
-  // ---- 画面 ----
-  var reBtn = null, shoBtn = null, copyBtn = null, box = null;
-  function updateRecLabel() {
-    var b = (activeKind === '初診') ? shoBtn : reBtn;
-    if (b) b.textContent = '■ 停止して送る（録音中 ' + elapsed() + '）';
-  }
-  function setState(s) {
-    state = s;
-    var busy = (s !== 'idle');
-    if (reBtn) {
-      if (s === 'rec' && activeKind === '再診') { reBtn.textContent = '■ 停止して送る（録音中 0:00）'; reBtn.style.background = '#c62828'; reBtn.disabled = false; }
-      else { reBtn.textContent = '● 録音して送る（再診）'; reBtn.style.background = '#1a7f4b'; reBtn.disabled = busy && !(s === 'rec' && activeKind === '再診'); }
-    }
-    if (shoBtn) {
-      if (s === 'rec' && activeKind === '初診') { shoBtn.textContent = '■ 停止して送る（録音中 0:00）'; shoBtn.style.background = '#c62828'; shoBtn.disabled = false; }
-      else { shoBtn.textContent = '● 録音して送る（初診）'; shoBtn.style.background = '#1565c0'; shoBtn.disabled = busy && !(s === 'rec' && activeKind === '初診'); }
-    }
-    if (copyBtn) copyBtn.disabled = (s === 'rec' || s === 'setup' || s === 'send');
-  }
-  function msg(text, isErr) {
-    if (!box) return;
-    box.style.display = 'block';
-    box.style.background = isErr ? '#c62828' : '#1a7f4b';
-    box.textContent = text;
-    clearTimeout(box._t);
-    box._t = setTimeout(function () { box.style.display = 'none'; }, isErr ? 20000 : 13000);
-  }
-  function mkBtn(txt, bg) {
-    var b = document.createElement('button');
-    b.type = 'button'; b.textContent = txt;
-    b.style.cssText = 'display:block;width:100%;margin-top:6px;border:3px solid #fff;border-radius:11px;padding:12px 18px;font:bold 17px sans-serif;color:#fff;cursor:pointer;background:' + bg + ';box-shadow:0 3px 10px rgba(0,0,0,.35);';
-    return b;
-  }
-  function addUI() {
-    if (document.getElementById('tukusi-rec-wrap') || !document.body) return;
-    var wrap = document.createElement('div');
-    wrap.id = 'tukusi-rec-wrap';
-    wrap.style.cssText = 'position:fixed;left:14px;bottom:14px;z-index:2147482000;width:260px;font-family:sans-serif;';
-    box = document.createElement('div');
-    box.style.cssText = 'display:none;margin-bottom:8px;color:#fff;border:3px solid #fff;border-radius:10px;padding:12px 14px;font:bold 15px/1.5 sans-serif;box-shadow:0 4px 16px rgba(0,0,0,.45);';
-    reBtn = mkBtn('● 録音して送る（再診）', '#1a7f4b');
-    reBtn.onclick = function () { if (state === 'idle') start('再診'); else if (state === 'rec' && activeKind === '再診') stop(); };
-    shoBtn = mkBtn('● 録音して送る（初診）', '#1565c0');
-    shoBtn.onclick = function () { if (state === 'idle') start('初診'); else if (state === 'rec' && activeKind === '初診') stop(); };
-    copyBtn = mkBtn('📋 コピー', '#6a1b9a');
-    copyBtn.onclick = function () { copyNote(); };
-    wrap.appendChild(box); wrap.appendChild(reBtn); wrap.appendChild(shoBtn); wrap.appendChild(copyBtn);
-    document.body.appendChild(wrap);
-    setState('idle');
-  }
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', addUI);
-  else addUI();
-  setInterval(addUI, 2000);
+  addBtn(); setInterval(addBtn, 2000);
 })();
