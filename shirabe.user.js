@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ツクシ 録音して送る（前田）
 // @namespace    shinseikai
-// @version      2026.12.17.11
+// @version      2026.12.17.12
 // @description  再診/初診のワンクリックで、新しい記録・フォーマット選択・サマリー参照OFF・録音・アップロード・AI生成まで自動。コピーも1クリック。
 // @match        https://tukusi.net/*
 // @grant        none
@@ -24,71 +24,86 @@
     }
     return false;
   }
-  // フォーマットの選ぶ所（今の値が SOAP でも前田外来でも関係なく、場所で見つける）
-  function findTrigger() {
-    // 新しい記録のパネル（AI生成がある側）に絞って、text-cyan-600 の選択表示を探す
-    var ai = document.querySelector('button[title="AI生成"]');
-    var panel = ai && ai.closest ? ai.closest('[class*="flex-none"]') : null;
-    var scope = panel || document;
-    var ds = scope.querySelectorAll('div');
-    for (var i = 0; i < ds.length; i++) {
-      var c = '' + (ds[i].className || '');
-      if (/text-cyan-600/.test(c) && /(^|\s)relative(\s|$)/.test(c) && /(^|\s)block(\s|$)/.test(c)) return ds[i];
+  // flex-none の記録パネルまで登る
+  function panelOf(el) { var t = el; for (var i = 0; i < 12 && t; i++) { if (/flex-none/.test('' + (t.className || ''))) return t; t = t.parentElement; } return document; }
+  // 今まさに録音を入れた記録パネルを特定する
+  function activePanel(name) {
+    // 1) 録音名（録音_... ）が表示されているパネル＝その録音の記録
+    if (name) {
+      var key = name.replace('.webm', '');
+      var els = document.querySelectorAll('div, span, p, li, a');
+      for (var i = 0; i < els.length; i++) {
+        if (els[i].children.length === 0 && ('' + els[i].textContent).indexOf(key) >= 0) {
+          var p = panelOf(els[i]); if (p && p !== document) return p;
+        }
+      }
     }
-    // 予備：前田外来の文字から探す
-    var els = document.querySelectorAll('span, div, button, a');
-    for (var j = 0; j < els.length; j++) { if (leaf(els[j]).indexOf('前田外来') >= 0) return els[j]; }
-    return null;
+    // 2) 予備：AI生成を含む記録パネルのうち、画面の一番右に見えているもの（＝新しい記録）
+    var ais = document.querySelectorAll('button[title="AI生成"]'), best = null, bestL = -1e9, vw = window.innerWidth;
+    for (var j = 0; j < ais.length; j++) {
+      var pp = ais[j].closest ? ais[j].closest('[class*="flex-none"]') : null; if (!pp) continue;
+      var r = pp.getBoundingClientRect();
+      if (r.right > 40 && r.left < vw - 40 && r.left > bestL) { bestL = r.left; best = pp; }
+    }
+    return best || document;
   }
-  function panelOf(el) { var t = el; for (var i = 0; i < 8 && t; i++) { if (/flex-none/.test('' + (t.className || ''))) return t; t = t.parentElement; } return document; }
-  async function selectFormat(kind) { // kind: '再診' or '初診'
+  // そのパネルのフォーマット表示（今選ばれているフォーマット名）
+  function fmtLabel(root) {
+    root = root || document;
+    var all = root.querySelectorAll('div');
+    for (var i = 0; i < all.length; i++) {
+      var c = '' + (all[i].className || '');
+      if (/text-cyan-600/.test(c) && /(^|\s)block(\s|$)/.test(c)) {
+        var tx = ('' + all[i].textContent).replace(/[\s　]/g, '');
+        if (/ベース|サマリー|タグ/.test(tx)) continue; // サマリー選択は飛ばす
+        return tx;
+      }
+    }
+    return '';
+  }
+  async function selectFormat(kind, root) { // kind: '再診' or '初診' ／ root: その記録パネル
+    root = root || document;
     var want = ('前田外来' + kind).replace(/[\s　]/g, '');
-    // フォーマットの選ぶ所の候補（text-cyan-600 の block relative）。サマリー側は飛ばす。
-    var all = document.querySelectorAll('div'), cands = [];
+    // このパネル内のフォーマットの選ぶ所（text-cyan-600 の block relative）。サマリー側は飛ばす。
+    var all = root.querySelectorAll('div'), cands = [];
     for (var i = 0; i < all.length; i++) {
       var c = '' + (all[i].className || '');
       if (/text-cyan-600/.test(c) && /(^|\s)relative(\s|$)/.test(c) && /(^|\s)block(\s|$)/.test(c)) {
         var curtx = ('' + all[i].textContent).replace(/[\s　]/g, '');
-        if (/ベース|サマリー|タグ/.test(curtx)) continue; // サマリー選択は飛ばす
+        if (/ベース|サマリー|タグ/.test(curtx)) continue;
         cands.push(all[i]);
       }
     }
-    // 新しい記録は後ろ（右）にできるので、後ろ（新しい方）から試す
-    for (var t = cands.length - 1; t >= 0 && t >= cands.length - 8; t--) {
+    for (var t = 0; t < cands.length; t++) {
       clickDeep(cands[t]);           // メニューを開く
-      await sleep(320);
-      var li = document.querySelectorAll('li, [role="option"]');
-      var hasFmt = false, target = null;
+      await sleep(340);
+      // メニューは body 直下に出ることがあるので document 全体で項目を探す
+      var li = document.querySelectorAll('li, [role="option"]'), best = null, bl = 1e9;
       for (var j = 0; j < li.length; j++) {
         var tx = ('' + li[j].textContent).replace(/[\s　]/g, '');
-        if (tx.indexOf('前田外来') >= 0) { hasFmt = true; if (tx.indexOf(want) >= 0) target = li[j]; }
+        if (tx.indexOf(want) >= 0 && tx.length < bl) { bl = tx.length; best = li[j]; }
       }
-      if (target) { clickDeep(target); return true; }   // フォーマットのメニューで、目的の項目を押した
-      if (hasFmt) {                                      // フォーマットのメニューだが項目名が少し違う → 一番小さい一致を押す
-        var best = null, bl = 1e9;
-        for (var k = 0; k < li.length; k++) { var t2 = ('' + li[k].textContent).replace(/[\s　]/g, ''); if (t2.indexOf(want) >= 0 && t2.length < bl) { bl = t2.length; best = li[k]; } }
-        if (best) { clickDeep(best); return true; }
-      }
-      clickDeep(cands[t]);           // このメニューは違ったので閉じて次へ
+      if (best) { clickDeep(best); await sleep(200); return true; }
+      clickDeep(cands[t]);           // 閉じて次へ
       await sleep(120);
     }
     return false;
   }
-  function summaryOff() {
-    var ins = document.querySelectorAll('input[name="autoSaver"]');
+  function summaryOff(root) {
+    root = root || document;
+    var ins = root.querySelectorAll('input[name="autoSaver"]');
     for (var i = 0; i < ins.length; i++) {
       if (ins[i].checked) {
-        // input は <label> の中にあり、input を押すと二重に切り替わって戻るので、label（なければスライダー）を押す
         var lab = (ins[i].closest && ins[i].closest('label')) || ins[i].parentElement || ins[i];
         try { lab.click(); } catch (e) {}
       }
     }
   }
-  function clickAIgen() {
-    // 新しい記録は後ろ（右）にあるので、一番後ろの AI生成 を押す
-    var bs = document.querySelectorAll('button[title="AI生成"]');
+  function clickAIgen(root) {
+    root = root || document;
+    var bs = root.querySelectorAll('button[title="AI生成"]');
     if (bs.length) { clickDeep(bs[bs.length - 1]); return true; }
-    var all = document.querySelectorAll('button'), last = null;
+    var all = root.querySelectorAll('button'), last = null;
     for (var i = 0; i < all.length; i++) { if (('' + all[i].textContent).replace(/[\s　]/g, '') === 'AI生成') last = all[i]; }
     if (last) { clickDeep(last); return true; }
     return false;
@@ -103,15 +118,10 @@
     if (state !== 'idle') return;
     activeKind = kind;
     setState('setup');
-    msg('準備中…（新しい記録・フォーマット・サマリー参照）', false);
+    msg('準備中…（新しい記録）', false);
     try {
-      clickNewRecord();
+      clickNewRecord();   // 録音を新しい記録に入れる（溜めない）
       await sleep(900);
-      await selectFormat(kind);
-      await sleep(300);
-      var trig = findTrigger();
-      summaryOff();
-      await sleep(150);
     } catch (e) {}
     try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
     catch (e) { setState('idle'); msg('マイクが使えませんでした。マイクのテストページで確かめてください。', true); return; }
@@ -140,14 +150,28 @@
     var name;
     try { name = deliver(blob); }
     catch (e) { setState('idle'); msg('音声を渡せませんでした。手の「音声アップロード」で送ってください。', true); return; }
-    // アップロードが済んで記録に出たら、AI生成を押す
-    msg('送っています…（アップロードが終わるとAI生成します）', false);
+    // アップロードが済んで記録に出たら、その記録を狙ってフォーマットを変え、AI生成を押す
+    msg('送っています…（アップロードを確認中）', false);
     var ok = await waitUploaded(name, 30000);
-    var trig = findTrigger();
-    clickAIgen();
+    await sleep(400);
+    // 今まさに録音を入れた記録パネルを特定（録音名を目印にする）
+    var panel = activePanel(name);
+    // そのパネルのフォーマットを前田外来◯◯に変える
+    var okFmt = await selectFormat(activeKind, panel);
+    await sleep(300);
+    var now = fmtLabel(panel);
+    if (!okFmt || now.indexOf('前田外来') < 0) {
+      // 自動で変えられなかった → SOAP等で生成されると困るので、生成しない。手で選んでもらう。
+      setState('idle');
+      msg('⚠️ フォーマットを自動で変えられませんでした。録音は送れています。録音した記録の「フォーマット」で『前田外来' + activeKind + '』を選んでから、AI生成を押してください。', true);
+      return;
+    }
+    summaryOff(panel);
+    await sleep(200);
+    clickAIgen(panel);
     setState('idle');
-    if (ok) msg('AI生成を始めました。出力が出たら「📋 コピー」を押してください。', false);
-    else msg('AI生成を押しました（アップロードの確認はできませんでした）。出力を確かめてください。', false);
+    if (ok) msg('フォーマット：前田外来' + activeKind + '／ AI生成を始めました。出力が出たら「📋 コピー」を押してください。', false);
+    else msg('フォーマット：前田外来' + activeKind + '／ AI生成を押しました（アップロードの確認はできませんでした）。出力を確かめてください。', false);
   }
   function waitUploaded(name, ms) {
     return new Promise(function (resolve) {
