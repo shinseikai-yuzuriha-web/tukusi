@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ツクシ 録音して送る（前田）
 // @namespace    shinseikai
-// @version      2026.12.17.8
+// @version      2026.12.17.9
 // @description  再診/初診のワンクリックで、新しい記録・フォーマット選択・サマリー参照OFF・録音・アップロード・AI生成まで自動。コピーも1クリック。
 // @match        https://tukusi.net/*
 // @grant        none
@@ -42,23 +42,35 @@
   }
   function panelOf(el) { var t = el; for (var i = 0; i < 8 && t; i++) { if (/flex-none/.test('' + (t.className || ''))) return t; t = t.parentElement; } return document; }
   async function selectFormat(kind) { // kind: '再診' or '初診'
-    var trig = findTrigger();
-    if (!trig) return false;
-    clickDeep(trig);                 // メニューを開く
-    await sleep(350);
     var want = ('前田外来' + kind).replace(/[\s　]/g, '');
-    // 1) メニューの選択肢（LI）を狙う
-    var li = document.querySelectorAll('li, [role="option"]');
-    for (var i = 0; i < li.length; i++) {
-      if (('' + li[i].textContent).replace(/[\s　]/g, '').indexOf(want) >= 0) { clickDeep(li[i]); return true; }
+    // フォーマットの選ぶ所の候補（text-cyan-600 の block relative）。サマリー側は飛ばす。
+    var all = document.querySelectorAll('div'), cands = [];
+    for (var i = 0; i < all.length; i++) {
+      var c = '' + (all[i].className || '');
+      if (/text-cyan-600/.test(c) && /(^|\s)relative(\s|$)/.test(c) && /(^|\s)block(\s|$)/.test(c)) {
+        var curtx = ('' + all[i].textContent).replace(/[\s　]/g, '');
+        if (/ベース|サマリー|タグ/.test(curtx)) continue; // サマリー選択は飛ばす
+        cands.push(all[i]);
+      }
     }
-    // 2) 見つからなければ、その文字を含む一番小さい要素（箱ではなく項目）を押す
-    var all = document.querySelectorAll('span, a, div, button'), best = null, bl = 1e9;
-    for (var j = 0; j < all.length; j++) {
-      var tx = ('' + all[j].textContent).replace(/[\s　]/g, '');
-      if (tx.indexOf(want) >= 0 && tx.length < bl) { bl = tx.length; best = all[j]; }
+    for (var t = 0; t < cands.length && t < 8; t++) {
+      clickDeep(cands[t]);           // メニューを開く
+      await sleep(320);
+      var li = document.querySelectorAll('li, [role="option"]');
+      var hasFmt = false, target = null;
+      for (var j = 0; j < li.length; j++) {
+        var tx = ('' + li[j].textContent).replace(/[\s　]/g, '');
+        if (tx.indexOf('前田外来') >= 0) { hasFmt = true; if (tx.indexOf(want) >= 0) target = li[j]; }
+      }
+      if (target) { clickDeep(target); return true; }   // フォーマットのメニューで、目的の項目を押した
+      if (hasFmt) {                                      // フォーマットのメニューだが項目名が少し違う → 一番小さい一致を押す
+        var best = null, bl = 1e9;
+        for (var k = 0; k < li.length; k++) { var t2 = ('' + li[k].textContent).replace(/[\s　]/g, ''); if (t2.indexOf(want) >= 0 && t2.length < bl) { bl = t2.length; best = li[k]; } }
+        if (best) { clickDeep(best); return true; }
+      }
+      clickDeep(cands[t]);           // このメニューは違ったので閉じて次へ
+      await sleep(120);
     }
-    if (best) { clickDeep(best); return true; }
     return false;
   }
   function summaryOff() {
