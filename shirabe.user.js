@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ツクシ 録音して送る（前田）
 // @namespace    shinseikai
-// @version      2026.12.17.10
+// @version      2026.12.17.11
 // @description  再診/初診のワンクリックで、新しい記録・フォーマット選択・サマリー参照OFF・録音・アップロード・AI生成まで自動。コピーも1クリック。
 // @match        https://tukusi.net/*
 // @grant        none
@@ -43,21 +43,18 @@
   function panelOf(el) { var t = el; for (var i = 0; i < 8 && t; i++) { if (/flex-none/.test('' + (t.className || ''))) return t; t = t.parentElement; } return document; }
   async function selectFormat(kind) { // kind: '再診' or '初診'
     var want = ('前田外来' + kind).replace(/[\s　]/g, '');
-    // AI生成と同じパネル（＝録音する側）のフォーマットだけを狙う
-    var ai = document.querySelector('button[title="AI生成"]');
-    var aiPanel = ai ? panelOf(ai) : null;
-    var all = document.querySelectorAll('div'), cands = [], cands2 = [];
+    // フォーマットの選ぶ所の候補（text-cyan-600 の block relative）。サマリー側は飛ばす。
+    var all = document.querySelectorAll('div'), cands = [];
     for (var i = 0; i < all.length; i++) {
       var c = '' + (all[i].className || '');
       if (/text-cyan-600/.test(c) && /(^|\s)relative(\s|$)/.test(c) && /(^|\s)block(\s|$)/.test(c)) {
         var curtx = ('' + all[i].textContent).replace(/[\s　]/g, '');
         if (/ベース|サマリー|タグ/.test(curtx)) continue; // サマリー選択は飛ばす
-        if (aiPanel && panelOf(all[i]) === aiPanel) cands.push(all[i]);  // 録音する側
-        else cands2.push(all[i]);                                        // 予備
+        cands.push(all[i]);
       }
     }
-    if (!cands.length) cands = cands2;   // 同じパネルが無ければ予備を使う
-    for (var t = 0; t < cands.length && t < 8; t++) {
+    // 新しい記録は後ろ（右）にできるので、後ろ（新しい方）から試す
+    for (var t = cands.length - 1; t >= 0 && t >= cands.length - 8; t--) {
       clickDeep(cands[t]);           // メニューを開く
       await sleep(320);
       var li = document.querySelectorAll('li, [role="option"]');
@@ -88,10 +85,12 @@
     }
   }
   function clickAIgen() {
-    var b = document.querySelector('button[title="AI生成"]');
-    if (b) { clickDeep(b); return true; }
-    var all = document.querySelectorAll('button');
-    for (var i = 0; i < all.length; i++) { if (('' + all[i].textContent).replace(/[\s　]/g, '') === 'AI生成') { clickDeep(all[i]); return true; } }
+    // 新しい記録は後ろ（右）にあるので、一番後ろの AI生成 を押す
+    var bs = document.querySelectorAll('button[title="AI生成"]');
+    if (bs.length) { clickDeep(bs[bs.length - 1]); return true; }
+    var all = document.querySelectorAll('button'), last = null;
+    for (var i = 0; i < all.length; i++) { if (('' + all[i].textContent).replace(/[\s　]/g, '') === 'AI生成') last = all[i]; }
+    if (last) { clickDeep(last); return true; }
     return false;
   }
 
