@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         ツクシ 録音して送る（前田）
 // @namespace    shinseikai
-// @version      2026.12.17.6
-// @description  ツクシの画面で録音し、ツクシ自身の「音声アップロード」へそのまま渡す。PCにファイルを保存しない（消す手間なし）。送ったあと「AI生成」は手で押す。
+// @version      2026.12.17.8
+// @description  再診/初診のワンクリックで、新しい記録・フォーマット選択・サマリー参照OFF・録音・アップロード・AI生成まで自動。コピーも1クリック。
 // @match        https://tukusi.net/*
 // @grant        none
 // @run-at       document-idle
@@ -12,102 +12,205 @@
 // 患者の声はこのPCとツクシの中だけで扱います。録音はPCに保存しません。
 (function () {
   'use strict';
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  function clickDeep(el) { if (el) { try { el.click(); } catch (e) {} } }  // 1回だけ押す（React はバブリングで拾う）
+  function leaf(el) { return el.children.length === 0 ? (el.textContent || '') : ''; }
 
-  // ---- 録音（メモリの中だけ。PCに保存しない） ----
-  var rec = null, chunks = [], stream = null, startTs = 0, timer = 0, state = 'idle';
-  function two(n) { return (n < 10 ? '0' : '') + n; }
-  function elapsed() { var s = Math.floor((Date.now() - startTs) / 1000); return Math.floor(s / 60) + ':' + two(s % 60); }
-
-  // ツクシの「新しい記録」ボタンを探して押す（押すたびに別の記録にして、録音がたまらないようにする）
+  // ---- ツクシ側の操作 ----
   function clickNewRecord() {
-    try {
-      var els = document.querySelectorAll('button, a, span, div');
-      for (var i = 0; i < els.length; i++) {
-        var el = els[i];
-        if (el.children.length === 0 && (el.textContent || '').replace(/[\s　]/g, '') === '新しい記録') {
-          // 一番内側の文字要素を直接クリック（クリックは上に伝わるので、親のボタンにも届く）
-          try { el.click(); } catch (e) {}
-          try { el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window })); } catch (e) {}
-          return true;
-        }
+    var els = document.querySelectorAll('button, a, span, div');
+    for (var i = 0; i < els.length; i++) {
+      if (leaf(els[i]).replace(/[\s　]/g, '') === '新しい記録') { clickDeep(els[i]); return true; }
+    }
+    return false;
+  }
+  // フォーマットの選ぶ所（今の値が SOAP でも前田外来でも関係なく、場所で見つける）
+  function findTrigger() {
+    // 新しい記録のパネル（AI生成がある側）に絞って、text-cyan-600 の選択表示を探す
+    var ai = document.querySelector('button[title="AI生成"]');
+    var panel = ai && ai.closest ? ai.closest('[class*="flex-none"]') : null;
+    var scope = panel || document;
+    var ds = scope.querySelectorAll('div');
+    for (var i = 0; i < ds.length; i++) {
+      var c = '' + (ds[i].className || '');
+      if (/text-cyan-600/.test(c) && /(^|\s)relative(\s|$)/.test(c) && /(^|\s)block(\s|$)/.test(c)) return ds[i];
+    }
+    // 予備：前田外来の文字から探す
+    var els = document.querySelectorAll('span, div, button, a');
+    for (var j = 0; j < els.length; j++) { if (leaf(els[j]).indexOf('前田外来') >= 0) return els[j]; }
+    return null;
+  }
+  function panelOf(el) { var t = el; for (var i = 0; i < 8 && t; i++) { if (/flex-none/.test('' + (t.className || ''))) return t; t = t.parentElement; } return document; }
+  async function selectFormat(kind) { // kind: '再診' or '初診'
+    var trig = findTrigger();
+    if (!trig) return false;
+    clickDeep(trig);                 // メニューを開く
+    await sleep(350);
+    var want = ('前田外来' + kind).replace(/[\s　]/g, '');
+    // 1) メニューの選択肢（LI）を狙う
+    var li = document.querySelectorAll('li, [role="option"]');
+    for (var i = 0; i < li.length; i++) {
+      if (('' + li[i].textContent).replace(/[\s　]/g, '').indexOf(want) >= 0) { clickDeep(li[i]); return true; }
+    }
+    // 2) 見つからなければ、その文字を含む一番小さい要素（箱ではなく項目）を押す
+    var all = document.querySelectorAll('span, a, div, button'), best = null, bl = 1e9;
+    for (var j = 0; j < all.length; j++) {
+      var tx = ('' + all[j].textContent).replace(/[\s　]/g, '');
+      if (tx.indexOf(want) >= 0 && tx.length < bl) { bl = tx.length; best = all[j]; }
+    }
+    if (best) { clickDeep(best); return true; }
+    return false;
+  }
+  function summaryOff() {
+    var ins = document.querySelectorAll('input[name="autoSaver"]');
+    for (var i = 0; i < ins.length; i++) {
+      if (ins[i].checked) {
+        // input は <label> の中にあり、input を押すと二重に切り替わって戻るので、label（なければスライダー）を押す
+        var lab = (ins[i].closest && ins[i].closest('label')) || ins[i].parentElement || ins[i];
+        try { lab.click(); } catch (e) {}
       }
-    } catch (e) {}
+    }
+  }
+  function clickAIgen() {
+    var b = document.querySelector('button[title="AI生成"]');
+    if (b) { clickDeep(b); return true; }
+    var all = document.querySelectorAll('button');
+    for (var i = 0; i < all.length; i++) { if (('' + all[i].textContent).replace(/[\s　]/g, '') === 'AI生成') { clickDeep(all[i]); return true; } }
     return false;
   }
 
-  async function start() {
-    if (box) box.style.display = 'none';
-    // 録音の前に「新しい記録」を押して、まっさらな記録にする（ボタンがあるとき＝すでに録音がある記録のとき）
-    var madeNew = clickNewRecord();
-    if (madeNew) await new Promise(function (r) { setTimeout(r, 900); });
+  // ---- 録音（メモリの中だけ。PCに保存しない） ----
+  var rec = null, chunks = [], stream = null, startTs = 0, timer = 0, state = 'idle', activeKind = '';
+  function two(n) { return (n < 10 ? '0' : '') + n; }
+  function elapsed() { var s = Math.floor((Date.now() - startTs) / 1000); return Math.floor(s / 60) + ':' + two(s % 60); }
+
+  async function start(kind) {
+    if (state !== 'idle') return;
+    activeKind = kind;
+    setState('setup');
+    msg('準備中…（新しい記録・フォーマット・サマリー参照）', false);
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    } catch (e) { msg('マイクが使えませんでした。マイクのテストページで確かめてください。', true); return; }
+      clickNewRecord();
+      await sleep(900);
+      await selectFormat(kind);
+      await sleep(300);
+      var trig = findTrigger();
+      summaryOff();
+      await sleep(150);
+    } catch (e) {}
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+    catch (e) { setState('idle'); msg('マイクが使えませんでした。マイクのテストページで確かめてください。', true); return; }
     chunks = [];
     var opt = {};
     try { if (window.MediaRecorder && MediaRecorder.isTypeSupported('audio/webm;codecs=opus')) opt = { mimeType: 'audio/webm;codecs=opus' }; } catch (e) {}
-    try { rec = new MediaRecorder(stream, opt); } catch (e) { try { rec = new MediaRecorder(stream); } catch (e2) { msg('このブラウザでは録音できませんでした。', true); return; } }
+    try { rec = new MediaRecorder(stream, opt); } catch (e) { try { rec = new MediaRecorder(stream); } catch (e2) { setState('idle'); msg('このブラウザでは録音できませんでした。', true); return; } }
     rec.ondataavailable = function (e) { if (e.data && e.data.size) chunks.push(e.data); };
     rec.onstop = onStop;
     rec.start();
     startTs = Date.now();
     setState('rec');
-    timer = setInterval(function () { if (btn) btn.textContent = '■ 停止して送る（録音中 ' + elapsed() + '）'; }, 500);
+    box && (box.style.display = 'none');
+    timer = setInterval(updateRecLabel, 500);
   }
   function stop() {
     clearInterval(timer);
     try { rec && rec.state !== 'inactive' && rec.stop(); } catch (e) {}
     try { stream && stream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) {}
   }
-  function onStop() {
+  async function onStop() {
     var blob = new Blob(chunks, { type: 'audio/webm' });
     chunks = [];
     if (blob.size < 2000) { setState('idle'); msg('録音がとても短いか、音が入っていませんでした。もう一度録ってください。', true); return; }
     setState('send');
-    try {
-      deliver(blob);
-      setState('done');
-      msg('✅ ツクシに渡しました。\nこのあと「AI生成」を押してください。', false);
-    } catch (e) {
-      setState('idle');
-      if (e && e.message === 'no-input') msg('⚠ 音声アップロードの場所が見つかりませんでした。手の「音声アップロード」で送ってください。', true);
-      else msg('⚠ 渡せませんでした。手の「音声アップロード」で送ってください。', true);
-    }
+    var name;
+    try { name = deliver(blob); }
+    catch (e) { setState('idle'); msg('音声を渡せませんでした。手の「音声アップロード」で送ってください。', true); return; }
+    // アップロードが済んで記録に出たら、AI生成を押す
+    msg('送っています…（アップロードが終わるとAI生成します）', false);
+    var ok = await waitUploaded(name, 30000);
+    var trig = findTrigger();
+    clickAIgen();
+    setState('idle');
+    if (ok) msg('AI生成を始めました。出力が出たら「📋 コピー」を押してください。', false);
+    else msg('AI生成を押しました（アップロードの確認はできませんでした）。出力を確かめてください。', false);
   }
-
-  // ツクシ自身の音声アップロード欄に、録音を渡す（セッション作り・送信はツクシに任せる）
-  function findInput() {
-    var el = document.getElementById('audio-upload');
-    if (el && el.type === 'file') return el;
-    var list = document.querySelectorAll('input[type=file]');
-    for (var i = 0; i < list.length; i++) {
-      var a = (list[i].accept || '').toLowerCase();
-      if (a.indexOf('webm') >= 0 || a.indexOf('.mp3') >= 0 || a.indexOf('audio') >= 0) return list[i];
-    }
-    return null;
+  function waitUploaded(name, ms) {
+    return new Promise(function (resolve) {
+      var t0 = Date.now();
+      var iv = setInterval(function () {
+        var hit = false;
+        try {
+          var all = document.querySelectorAll('*');
+          for (var i = 0; i < all.length; i++) { if (all[i].children.length === 0 && ('' + all[i].textContent).indexOf(name.replace('.webm', '')) >= 0) { hit = true; break; } }
+        } catch (e) {}
+        if (hit) { clearInterval(iv); resolve(true); }
+        else if (Date.now() - t0 > ms) { clearInterval(iv); resolve(false); }
+      }, 600);
+    });
   }
   function deliver(blob) {
-    var inp = findInput();
+    var inp = document.getElementById('audio-upload') || (function () {
+      var l = document.querySelectorAll('input[type=file]');
+      for (var i = 0; i < l.length; i++) { var a = (l[i].accept || '').toLowerCase(); if (a.indexOf('webm') >= 0 || a.indexOf('.mp3') >= 0) return l[i]; }
+      return null;
+    })();
     if (!inp) throw new Error('no-input');
     var d = new Date();
-    var name = '録音_' + d.getFullYear() + two(d.getMonth() + 1) + two(d.getDate()) + '_' + two(d.getHours()) + two(d.getMinutes()) + '.webm';
+    var name = '録音_' + d.getFullYear() + two(d.getMonth() + 1) + two(d.getDate()) + '_' + two(d.getHours()) + two(d.getMinutes()) + two(d.getSeconds()) + '.webm';
     var file = new File([blob], name, { type: 'audio/webm' });
     var dt = new DataTransfer();
     dt.items.add(file);
     inp.files = dt.files;
     inp.dispatchEvent(new Event('input', { bubbles: true }));
     inp.dispatchEvent(new Event('change', { bubbles: true }));
+    return name;
+  }
+
+  // ---- コピー（出力の文をクリップボードへ。ドラッグなし） ----
+  function grabNote() {
+    var best = null, bl = 1e9;
+    var all = document.querySelectorAll('div, section, article, pre, p');
+    for (var i = 0; i < all.length; i++) {
+      var tx = all[i].innerText || '';
+      if (/A\/P/.test(tx) && /血圧|体温|バイタル/.test(tx) && (/【説明|現在の処方|継続|処方/.test(tx)) && tx.length < 3000) {
+        if (tx.length < bl) { bl = tx.length; best = tx; }
+      }
+    }
+    return best ? best.replace(/\u00a0/g, ' ').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim() : null;
+  }
+  async function copyNote() {
+    var note = grabNote();
+    if (!note) { msg('出力が見つかりませんでした。AI生成が終わってから押してください。', true); return; }
+    var done = false;
+    try { if (navigator.clipboard && navigator.clipboard.writeText) { await navigator.clipboard.writeText(note); done = true; } } catch (e) {}
+    if (!done) {
+      try {
+        var ta = document.createElement('textarea'); ta.value = note; ta.style.position = 'fixed'; ta.style.opacity = '0';
+        document.body.appendChild(ta); ta.select(); document.execCommand('copy'); document.body.removeChild(ta); done = true;
+      } catch (e) {}
+    }
+    if (done) msg('コピーしました。モバカルで「外来カルテに入れる」を押してください。', false);
+    else msg('コピーできませんでした。出力をドラッグしてコピーしてください。', true);
   }
 
   // ---- 画面 ----
-  var btn = null, box = null;
+  var reBtn = null, shoBtn = null, copyBtn = null, box = null;
+  function updateRecLabel() {
+    var b = (activeKind === '初診') ? shoBtn : reBtn;
+    if (b) b.textContent = '■ 停止して送る（録音中 ' + elapsed() + '）';
+  }
   function setState(s) {
     state = s;
-    if (!btn) return;
-    if (s === 'idle') { btn.textContent = '● 録音して送る'; btn.style.background = '#1a7f4b'; btn.disabled = false; }
-    else if (s === 'rec') { btn.style.background = '#c62828'; btn.disabled = false; }
-    else if (s === 'send') { btn.textContent = '送っています…'; btn.style.background = '#8a8a8a'; btn.disabled = true; }
-    else if (s === 'done') { btn.textContent = '✅ 送れました'; btn.style.background = '#1a7f4b'; btn.disabled = false; setTimeout(function () { if (state === 'done') setState('idle'); }, 12000); }
+    var busy = (s !== 'idle');
+    if (reBtn) {
+      if (s === 'rec' && activeKind === '再診') { reBtn.textContent = '■ 停止して送る（録音中 0:00）'; reBtn.style.background = '#c62828'; reBtn.disabled = false; }
+      else { reBtn.textContent = '● 録音して送る（再診）'; reBtn.style.background = '#1a7f4b'; reBtn.disabled = busy && !(s === 'rec' && activeKind === '再診'); }
+    }
+    if (shoBtn) {
+      if (s === 'rec' && activeKind === '初診') { shoBtn.textContent = '■ 停止して送る（録音中 0:00）'; shoBtn.style.background = '#c62828'; shoBtn.disabled = false; }
+      else { shoBtn.textContent = '● 録音して送る（初診）'; shoBtn.style.background = '#1565c0'; shoBtn.disabled = busy && !(s === 'rec' && activeKind === '初診'); }
+    }
+    if (copyBtn) copyBtn.disabled = (s === 'rec' || s === 'setup' || s === 'send');
   }
   function msg(text, isErr) {
     if (!box) return;
@@ -115,19 +218,29 @@
     box.style.background = isErr ? '#c62828' : '#1a7f4b';
     box.textContent = text;
     clearTimeout(box._t);
-    box._t = setTimeout(function () { box.style.display = 'none'; }, isErr ? 20000 : 14000);
+    box._t = setTimeout(function () { box.style.display = 'none'; }, isErr ? 20000 : 13000);
+  }
+  function mkBtn(txt, bg) {
+    var b = document.createElement('button');
+    b.type = 'button'; b.textContent = txt;
+    b.style.cssText = 'display:block;width:100%;margin-top:6px;border:3px solid #fff;border-radius:11px;padding:12px 18px;font:bold 17px sans-serif;color:#fff;cursor:pointer;background:' + bg + ';box-shadow:0 3px 10px rgba(0,0,0,.35);';
+    return b;
   }
   function addUI() {
     if (document.getElementById('tukusi-rec-wrap') || !document.body) return;
-    btn = document.createElement('button');
-    btn.id = 'tukusi-rec-btn';
-    btn.type = 'button';
-    btn.style.cssText = 'position:fixed;left:16px;bottom:16px;z-index:2147482000;border:3px solid #fff;border-radius:12px;padding:14px 22px;font:bold 18px sans-serif;color:#fff;cursor:pointer;box-shadow:0 3px 12px rgba(0,0,0,.4);';
-    btn.onclick = function () { if (state === 'idle' || state === 'done') start(); else if (state === 'rec') stop(); };
+    var wrap = document.createElement('div');
+    wrap.id = 'tukusi-rec-wrap';
+    wrap.style.cssText = 'position:fixed;left:14px;bottom:14px;z-index:2147482000;width:260px;font-family:sans-serif;';
     box = document.createElement('div');
-    box.id = 'tukusi-rec-wrap';
-    box.style.cssText = 'display:none;position:fixed;left:16px;bottom:78px;z-index:2147482001;max-width:380px;color:#fff;border:3px solid #fff;border-radius:11px;padding:14px 18px;font:bold 17px/1.5 sans-serif;white-space:pre-line;box-shadow:0 4px 16px rgba(0,0,0,.45);';
-    document.body.appendChild(btn); document.body.appendChild(box);
+    box.style.cssText = 'display:none;margin-bottom:8px;color:#fff;border:3px solid #fff;border-radius:10px;padding:12px 14px;font:bold 15px/1.5 sans-serif;box-shadow:0 4px 16px rgba(0,0,0,.45);';
+    reBtn = mkBtn('● 録音して送る（再診）', '#1a7f4b');
+    reBtn.onclick = function () { if (state === 'idle') start('再診'); else if (state === 'rec' && activeKind === '再診') stop(); };
+    shoBtn = mkBtn('● 録音して送る（初診）', '#1565c0');
+    shoBtn.onclick = function () { if (state === 'idle') start('初診'); else if (state === 'rec' && activeKind === '初診') stop(); };
+    copyBtn = mkBtn('📋 コピー', '#6a1b9a');
+    copyBtn.onclick = function () { copyNote(); };
+    wrap.appendChild(box); wrap.appendChild(reBtn); wrap.appendChild(shoBtn); wrap.appendChild(copyBtn);
+    document.body.appendChild(wrap);
     setState('idle');
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', addUI);
