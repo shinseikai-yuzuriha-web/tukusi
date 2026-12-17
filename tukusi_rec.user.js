@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ツクシ 録音して送る（前田）
 // @namespace    shinseikai
-// @version      2026.12.17.4
+// @version      2026.12.17.6
 // @description  ツクシの画面で録音し、ツクシ自身の「音声アップロード」へそのまま渡す。PCにファイルを保存しない（消す手間なし）。送ったあと「AI生成」は手で押す。
 // @match        https://tukusi.net/*
 // @grant        none
@@ -18,8 +18,28 @@
   function two(n) { return (n < 10 ? '0' : '') + n; }
   function elapsed() { var s = Math.floor((Date.now() - startTs) / 1000); return Math.floor(s / 60) + ':' + two(s % 60); }
 
+  // ツクシの「新しい記録」ボタンを探して押す（押すたびに別の記録にして、録音がたまらないようにする）
+  function clickNewRecord() {
+    try {
+      var els = document.querySelectorAll('button, a, span, div');
+      for (var i = 0; i < els.length; i++) {
+        var el = els[i];
+        if (el.children.length === 0 && (el.textContent || '').replace(/[\s　]/g, '') === '新しい記録') {
+          // 一番内側の文字要素を直接クリック（クリックは上に伝わるので、親のボタンにも届く）
+          try { el.click(); } catch (e) {}
+          try { el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window })); } catch (e) {}
+          return true;
+        }
+      }
+    } catch (e) {}
+    return false;
+  }
+
   async function start() {
     if (box) box.style.display = 'none';
+    // 録音の前に「新しい記録」を押して、まっさらな記録にする（ボタンがあるとき＝すでに録音がある記録のとき）
+    var madeNew = clickNewRecord();
+    if (madeNew) await new Promise(function (r) { setTimeout(r, 900); });
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     } catch (e) { msg('マイクが使えませんでした。マイクのテストページで確かめてください。', true); return; }
