@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ツクシ 録音して送る（前田）
 // @namespace    shinseikai
-// @version      2026.12.17.12
+// @version      2026.12.17.13
 // @description  再診/初診のワンクリックで、新しい記録・フォーマット選択・サマリー参照OFF・録音・アップロード・AI生成まで自動。コピーも1クリック。
 // @match        https://tukusi.net/*
 // @grant        none
@@ -24,8 +24,15 @@
     }
     return false;
   }
-  // flex-none の記録パネルまで登る
-  function panelOf(el) { var t = el; for (var i = 0; i < 12 && t; i++) { if (/flex-none/.test('' + (t.className || ''))) return t; t = t.parentElement; } return document; }
+  // ある要素から、AI生成ボタンとフォーマット選択の両方を含む「記録パネル全体」まで登る
+  function recordPanel(el) {
+    var t = el;
+    for (var i = 0; i < 24 && t && t.querySelector; i++) {
+      if (t.querySelector('button[title="AI生成"]') && t.querySelector('div[class*="text-cyan-600"]')) return t;
+      t = t.parentElement;
+    }
+    return null;
+  }
   // 今まさに録音を入れた記録パネルを特定する
   function activePanel(name) {
     // 1) 録音名（録音_... ）が表示されているパネル＝その録音の記録
@@ -34,14 +41,14 @@
       var els = document.querySelectorAll('div, span, p, li, a');
       for (var i = 0; i < els.length; i++) {
         if (els[i].children.length === 0 && ('' + els[i].textContent).indexOf(key) >= 0) {
-          var p = panelOf(els[i]); if (p && p !== document) return p;
+          var p = recordPanel(els[i]); if (p) return p;
         }
       }
     }
-    // 2) 予備：AI生成を含む記録パネルのうち、画面の一番右に見えているもの（＝新しい記録）
+    // 2) 予備：記録パネル（AI生成を含む）のうち、画面の一番右に見えているもの（＝新しい記録）
     var ais = document.querySelectorAll('button[title="AI生成"]'), best = null, bestL = -1e9, vw = window.innerWidth;
     for (var j = 0; j < ais.length; j++) {
-      var pp = ais[j].closest ? ais[j].closest('[class*="flex-none"]') : null; if (!pp) continue;
+      var pp = recordPanel(ais[j]); if (!pp) continue;
       var r = pp.getBoundingClientRect();
       if (r.right > 40 && r.left < vw - 40 && r.left > bestL) { bestL = r.left; best = pp; }
     }
@@ -61,32 +68,59 @@
     }
     return '';
   }
+  // このパネル内の「フォーマットを選ぶ所」の候補（厳しめ→ゆるめの順に探す）。サマリー側は飛ばす。
+  function fmtCands(root) {
+    root = root || document;
+    var all = root.querySelectorAll('div'), strict = [], loose = [];
+    for (var i = 0; i < all.length; i++) {
+      var c = '' + (all[i].className || '');
+      if (!/text-cyan-600/.test(c)) continue;
+      var curtx = ('' + all[i].textContent).replace(/[\s　]/g, '');
+      if (/ベース|サマリー|タグ/.test(curtx)) continue;
+      loose.push(all[i]);
+      if (/(^|\s)relative(\s|$)/.test(c) && /(^|\s)block(\s|$)/.test(c)) strict.push(all[i]);
+    }
+    return strict.length ? strict : loose;
+  }
+  // メニューの中から目的のフォーマット項目を探す（li/role=option を優先、無ければ最小の一致要素）
+  function findFmtOption(want) {
+    var li = document.querySelectorAll('li, [role="option"]'), best = null, bl = 1e9;
+    for (var j = 0; j < li.length; j++) {
+      var tx = ('' + li[j].textContent).replace(/[\s　]/g, '');
+      if (tx.indexOf(want) >= 0 && tx.length < bl) { bl = tx.length; best = li[j]; }
+    }
+    if (best) return best;
+    var all = document.querySelectorAll('li,[role="option"],a,span,div,p');
+    for (var k = 0; k < all.length; k++) {
+      var t2 = ('' + all[k].textContent).replace(/[\s　]/g, '');
+      if (t2.indexOf(want) >= 0 && t2.length < bl) { bl = t2.length; best = all[k]; }
+    }
+    return best;
+  }
   async function selectFormat(kind, root) { // kind: '再診' or '初診' ／ root: その記録パネル
     root = root || document;
     var want = ('前田外来' + kind).replace(/[\s　]/g, '');
-    // このパネル内のフォーマットの選ぶ所（text-cyan-600 の block relative）。サマリー側は飛ばす。
-    var all = root.querySelectorAll('div'), cands = [];
-    for (var i = 0; i < all.length; i++) {
-      var c = '' + (all[i].className || '');
-      if (/text-cyan-600/.test(c) && /(^|\s)relative(\s|$)/.test(c) && /(^|\s)block(\s|$)/.test(c)) {
-        var curtx = ('' + all[i].textContent).replace(/[\s　]/g, '');
-        if (/ベース|サマリー|タグ/.test(curtx)) continue;
-        cands.push(all[i]);
-      }
-    }
+    var cands = fmtCands(root);
     for (var t = 0; t < cands.length; t++) {
       clickDeep(cands[t]);           // メニューを開く
       await sleep(340);
-      // メニューは body 直下に出ることがあるので document 全体で項目を探す
-      var li = document.querySelectorAll('li, [role="option"]'), best = null, bl = 1e9;
-      for (var j = 0; j < li.length; j++) {
-        var tx = ('' + li[j].textContent).replace(/[\s　]/g, '');
-        if (tx.indexOf(want) >= 0 && tx.length < bl) { bl = tx.length; best = li[j]; }
-      }
-      if (best) { clickDeep(best); await sleep(200); return true; }
+      var opt = findFmtOption(want);
+      if (opt) { clickDeep(opt); await sleep(200); return true; }
       clickDeep(cands[t]);           // 閉じて次へ
       await sleep(120);
     }
+    // 診断用：何が見えていたかを控える（外れたときに原因を特定できるように）
+    try {
+      var info = cands.map(function (e) { return ('' + e.textContent).replace(/\s+/g, ' ').slice(0, 30); });
+      window.__tukusiDiag = { want: want, candCount: cands.length, candTexts: info };
+      console.log('[ツクシ録音] フォーマット候補:', JSON.stringify(window.__tukusiDiag));
+    } catch (e) {}
+    return false;
+  }
+  // 失敗したときに、その記録のフォーマット一覧を開いておく（先生が選ぶだけにする）
+  async function openFormatMenu(root) {
+    var cands = fmtCands(root);
+    if (cands.length) { clickDeep(cands[cands.length - 1]); await sleep(150); return true; }
     return false;
   }
   function summaryOff(root) {
@@ -161,9 +195,11 @@
     await sleep(300);
     var now = fmtLabel(panel);
     if (!okFmt || now.indexOf('前田外来') < 0) {
-      // 自動で変えられなかった → SOAP等で生成されると困るので、生成しない。手で選んでもらう。
+      // 自動で変えられなかった → SOAP等で生成されると困るので、生成しない。
+      // 先生が選ぶだけで済むよう、その記録のフォーマット一覧を開いておく。
+      try { await openFormatMenu(panel); } catch (e) {}
       setState('idle');
-      msg('⚠️ フォーマットを自動で変えられませんでした。録音は送れています。録音した記録の「フォーマット」で『前田外来' + activeKind + '』を選んでから、AI生成を押してください。', true);
+      msg('⚠️ フォーマットの一覧を開きました。『前田外来' + activeKind + '』を押してから、AI生成を押してください。（録音は送れています）', true);
       return;
     }
     summaryOff(panel);
@@ -228,7 +264,7 @@
         document.body.appendChild(ta); ta.select(); document.execCommand('copy'); document.body.removeChild(ta); done = true;
       } catch (e) {}
     }
-    if (done) msg('コピーしました。モバカルで「外来カルテに入れる」を押してください。', false);
+    if (done) msg('コピーしました。モバカルクリニックで「外来カルテに入れる」を押してください。', false);
     else msg('コピーできませんでした。出力をドラッグしてコピーしてください。', true);
   }
 
