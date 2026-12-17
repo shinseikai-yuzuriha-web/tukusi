@@ -1,68 +1,19 @@
 // ==UserScript==
 // @name         ツクシ 録音して送る（前田）
 // @namespace    shinseikai
-// @version      2026.12.17.2
-// @description  ツクシの画面で録音し、そのまま音声アップロードへ送る。PCにファイルを保存しない（消す手間なし）。送ったあと「AI生成」は手で押す。
+// @version      2026.12.17.3
+// @description  ツクシの画面で録音し、ツクシ自身の「音声アップロード」へそのまま渡す。PCにファイルを保存しない（消す手間なし）。送ったあと「AI生成」は手で押す。
 // @match        https://tukusi.net/*
 // @grant        none
-// @run-at       document-start
+// @run-at       document-idle
 // @updateURL    https://shinseikai-yuzuriha-web.github.io/tukusi/tukusi_rec.user.js
 // @downloadURL  https://shinseikai-yuzuriha-web.github.io/tukusi/tukusi_rec.user.js
 // ==/UserScript==
 // 患者の声はこのPCとツクシの中だけで扱います。録音はPCに保存しません。
 (function () {
   'use strict';
-  var API = {};                 // sub / storage / session
-  var AUTH = null;              // ツクシの画面が使っているログインの鍵を借りる
-  var RE = /\/subscriptions\/([^/?]+)\/storages\/([^/?]+)\/sessions\/([^/?]+)/;
-  var origFetch = window.fetch;
 
-  function grabHeader(h, name) {
-    if (!h) return null;
-    try {
-      if (typeof Headers !== 'undefined' && h instanceof Headers) return h.get(name);
-      if (Array.isArray(h)) { for (var i = 0; i < h.length; i++) { if ((h[i][0] + '').toLowerCase() === name) return h[i][1]; } return null; }
-      for (var k in h) { if (k.toLowerCase() === name) return h[k]; }
-    } catch (e) {}
-    return null;
-  }
-  function note(url, headers) {
-    try {
-      var m = (url || '').match(RE);
-      if (m) { API.sub = m[1]; API.storage = m[2]; API.session = m[3]; }
-      var a = grabHeader(headers, 'authorization');
-      if (a) AUTH = a;
-    } catch (e) {}
-  }
-  // 画面が出す通信から、鍵と送り先（患者の記録）を読み取る
-  window.fetch = function (input, init) {
-    try {
-      var url = (typeof input === 'string') ? input : (input && input.url) || '';
-      note(url, (init && init.headers) || (input && input.headers));
-    } catch (e) {}
-    return origFetch.apply(this, arguments);
-  };
-  try {
-    var oOpen = XMLHttpRequest.prototype.open, oSet = XMLHttpRequest.prototype.setRequestHeader;
-    XMLHttpRequest.prototype.open = function (m, url) { try { note(url, null); } catch (e) {} return oOpen.apply(this, arguments); };
-    XMLHttpRequest.prototype.setRequestHeader = function (k, v) { try { if (k && k.toLowerCase() === 'authorization') AUTH = v; } catch (e) {} return oSet.apply(this, arguments); };
-  } catch (e) {}
-  function scan(qs) {
-    try {
-      new URLSearchParams(qs).forEach(function (v, k) {
-        var kl = k.toLowerCase();
-        if (!API.sub && kl.indexOf('subscription') >= 0) API.sub = v;
-        else if (!API.storage && kl.indexOf('storage') >= 0) API.storage = v;
-        else if (!API.session && kl.indexOf('session') >= 0) API.session = v;
-      });
-    } catch (e) {}
-  }
-  function fromUrl() {
-    scan(location.search);
-    if (location.hash && location.hash.indexOf('=') >= 0) scan(location.hash.replace(/^#/, ''));
-  }
-
-  // ---- 録音 ----
+  // ---- 録音（メモリの中だけ。PCに保存しない） ----
   var rec = null, chunks = [], stream = null, startTs = 0, timer = 0, state = 'idle';
   function two(n) { return (n < 10 ? '0' : '') + n; }
   function elapsed() { var s = Math.floor((Date.now() - startTs) / 1000); return Math.floor(s / 60) + ':' + two(s % 60); }
@@ -87,35 +38,44 @@
     try { rec && rec.state !== 'inactive' && rec.stop(); } catch (e) {}
     try { stream && stream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) {}
   }
-  async function onStop() {
+  function onStop() {
     var blob = new Blob(chunks, { type: 'audio/webm' });
     chunks = [];
     if (blob.size < 2000) { setState('idle'); msg('録音がとても短いか、音が入っていませんでした。もう一度録ってください。', true); return; }
     setState('send');
     try {
-      await upload(blob);
+      deliver(blob);
       setState('idle');
-      msg('送れました。ツクシの「AI生成」を押してください。（録音はPCに保存していません）', false);
+      msg('ツクシに渡しました。アップロードが終わるのを待って、「AI生成」を押してください。（録音はPCに保存していません）', false);
     } catch (e) {
       setState('idle');
-      var m = (e && e.message) || '';
-      if (m === 'no-session') msg('送り先が足りません（患者 ' + (API.sub ? '✓' : '×') + ' ／ 保存先 ' + (API.storage ? '✓' : '×') + ' ／ 記録 ' + (API.session ? '✓' : '×') + '）。ツクシで「新しい記録」を開いてから、もう一度押してください。', true);
-      else if (m === 'no-auth') msg('ツクシのログインが読み取れません。ツクシの画面を一度操作してから、もう一度押してください。', true);
-      else if (m.indexOf('http-') === 0) msg('送れませんでした（エラー ' + m.slice(5) + '）。もう一度試すか、手の「音声アップロード」で送ってください。', true);
-      else msg('送れませんでした。手の「音声アップロード」で送ってください。', true);
+      if (e && e.message === 'no-input') msg('音声アップロードの場所が見つかりませんでした。手の「音声アップロード」で送ってください。', true);
+      else msg('渡せませんでした。手の「音声アップロード」で送ってください。', true);
     }
   }
-  async function upload(blob) {
-    fromUrl();
-    if (!API.sub || !API.storage || !API.session) throw new Error('no-session');
-    if (!AUTH) throw new Error('no-auth');
-    var fd = new FormData();
-    var d = new Date(), name = '録音_' + d.getFullYear() + two(d.getMonth() + 1) + two(d.getDate()) + '_' + two(d.getHours()) + two(d.getMinutes()) + '.webm';
-    fd.append('audio', blob, name);
-    var url = 'https://api.tukusi.net/subscriptions/' + API.sub + '/storages/' + API.storage + '/sessions/' + API.session + '/inputs/audio-upload';
-    var r = await origFetch.call(window, url, { method: 'POST', headers: { authorization: AUTH }, body: fd, mode: 'cors', credentials: 'include' });
-    if (!r.ok) throw new Error('http-' + r.status);
-    return r;
+
+  // ツクシ自身の音声アップロード欄に、録音を渡す（セッション作り・送信はツクシに任せる）
+  function findInput() {
+    var el = document.getElementById('audio-upload');
+    if (el && el.type === 'file') return el;
+    var list = document.querySelectorAll('input[type=file]');
+    for (var i = 0; i < list.length; i++) {
+      var a = (list[i].accept || '').toLowerCase();
+      if (a.indexOf('webm') >= 0 || a.indexOf('.mp3') >= 0 || a.indexOf('audio') >= 0) return list[i];
+    }
+    return null;
+  }
+  function deliver(blob) {
+    var inp = findInput();
+    if (!inp) throw new Error('no-input');
+    var d = new Date();
+    var name = '録音_' + d.getFullYear() + two(d.getMonth() + 1) + two(d.getDate()) + '_' + two(d.getHours()) + two(d.getMinutes()) + '.webm';
+    var file = new File([blob], name, { type: 'audio/webm' });
+    var dt = new DataTransfer();
+    dt.items.add(file);
+    inp.files = dt.files;
+    inp.dispatchEvent(new Event('input', { bubbles: true }));
+    inp.dispatchEvent(new Event('change', { bubbles: true }));
   }
 
   // ---- 画面 ----
@@ -134,7 +94,7 @@
     box.style.color = isErr ? '#8a1a1a' : '#14532d';
     box.textContent = text;
     clearTimeout(box._t);
-    if (!isErr) box._t = setTimeout(function () { box.style.display = 'none'; }, 8000);
+    if (!isErr) box._t = setTimeout(function () { box.style.display = 'none'; }, 9000);
   }
   function addUI() {
     if (document.getElementById('tukusi-rec-wrap') || !document.body) return;
