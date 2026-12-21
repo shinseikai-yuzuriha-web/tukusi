@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ツクシ 録音して送る（前田）
 // @namespace    shinseikai
-// @version      2026.12.22.1
+// @version      2026.12.22.2
 // @description  再診/初診のワンクリックで、新しい記録・フォーマット選択・サマリー参照OFF・録音・アップロード・AI生成まで自動。コピーも1クリック。
 // @match        https://tukusi.net/*
 // @grant        none
@@ -228,7 +228,10 @@
       if (/指示\]|フォーマット選択|サマリー参照|音声のみでカルテ/.test(tx)) continue; // テンプレ・UIは除外
       var looksKarte = /A\/?P/.test(tx) && /血圧|バイタル|体温|脈拍/.test(tx);
       if (!looksKarte) continue;
-      if (tx.length < bl) { bl = tx.length; best = tx; } // この記録内で一番小さい一致＝出力そのもの
+      // S・O・A/P の3つの見出しが全部そろっている＝出力の全体（A/P欄だけを取らない）
+      var full = /(^|\n)\s*S\s*[)）]?\s*\n/.test(tx) && /\n\s*O\s*[)）]?\s*\n/.test(tx) && /\n\s*A\s*\/\s*P\s*[)）]?\s*(\n|$)/.test(tx);
+      var sc = (full ? 0 : 100000) + tx.length;
+      if (sc < bl) { bl = sc; best = tx; } // 全体が取れるもののうち一番小さいもの
     }
     return best ? best.replace(/\u00a0/g, ' ').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim() : null;
   }
