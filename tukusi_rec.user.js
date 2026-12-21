@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ツクシ 録音して送る（前田）
 // @namespace    shinseikai
-// @version      2026.12.21.1
+// @version      2026.12.22.1
 // @description  再診/初診のワンクリックで、新しい記録・フォーマット選択・サマリー参照OFF・録音・アップロード・AI生成まで自動。コピーも1クリック。
 // @match        https://tukusi.net/*
 // @grant        none
@@ -204,16 +204,31 @@
   }
 
   // ---- コピー（出力の文をクリップボードへ。ドラッグなし） ----
+  // 新しい記録の枠だけに絞る（前の記録＝過去カルテを拾わないため）。
+  // 一番最後の AI生成 から、AI生成 を1つだけ含む一番大きい祖先まで登る＝その1記録分の枠。
+  function newestRecordRoot() {
+    var ai = lastAIgen();
+    if (!ai) return null;
+    var best = ai, t = ai;
+    for (var i = 0; i < 24 && t && t.parentElement; i++) {
+      t = t.parentElement;
+      if (t.querySelectorAll('button[title="AI生成"]').length > 1) break; // 別の記録まで含み始めたら行き過ぎ
+      best = t;
+    }
+    return best;
+  }
   function grabNote() {
+    var root = newestRecordRoot();
+    if (!root) return null;                         // 記録がまだ無い＝生成前
     var best = null, bl = 1e9;
-    var all = document.querySelectorAll('div, section, article, pre, p, td');
+    var all = root.querySelectorAll('div, section, article, pre, p, td');
     for (var i = 0; i < all.length; i++) {
       var tx = all[i].innerText || '';
       if (tx.length < 80 || tx.length > 8000) continue;
       if (/指示\]|フォーマット選択|サマリー参照|音声のみでカルテ/.test(tx)) continue; // テンプレ・UIは除外
       var looksKarte = /A\/?P/.test(tx) && /血圧|バイタル|体温|脈拍/.test(tx);
       if (!looksKarte) continue;
-      if (tx.length < bl) { bl = tx.length; best = tx; } // 一番小さい一致＝出力そのもの
+      if (tx.length < bl) { bl = tx.length; best = tx; } // この記録内で一番小さい一致＝出力そのもの
     }
     return best ? best.replace(/\u00a0/g, ' ').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim() : null;
   }
