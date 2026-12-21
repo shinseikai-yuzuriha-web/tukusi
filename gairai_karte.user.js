@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         外来カルテにツクシの文を入れる（前田）
 // @namespace    shinseikai
-// @version      2026.12.11.3
+// @version      2026.12.21.1
 // @description  ツクシの出力を、モバカルクリニックの外来カルテ（バイタル・診療記録）に入れる。前の＃は左の診療録から写す。保存は自分で押す。
 // @match        https://c1.movacal.net/*
 // @grant        none
@@ -174,15 +174,16 @@
     
       // 先生がもう書いている欄と混ぜる（先生の文はすべて残す）
       function mergeDoctor(cur, t, notes) {
-        var sec = { pre: [], S: [], O: [], AP: [] }, now = 'pre', seen = {};
+        var sec = { pre: [], S: [], O: [], AP: [], G: [] }, now = 'pre', seen = {};
         cur.replace(/\r\n?/g, '\n').split('\n').forEach(function (l) {
           var x = l.trim();
           if (/^S\s*[)）]$/.test(x)) { now = 'S'; seen.S = 1; return; }
           if (/^O\s*[)）]$/.test(x)) { now = 'O'; seen.O = 1; return; }
           if (/^A\s*\/\s*P\s*[)）]$/i.test(x)) { now = 'AP'; seen.AP = 1; return; }
+          if (/^【\s*居宅療養管理指導\s*】$/.test(x)) { now = 'G'; seen.G = 1; return; }
           sec[now].push(l.replace(/\s+$/, ''));
         });
-        if (!seen.S && !seen.O && !seen.AP) { sec.S = sec.pre; sec.pre = []; }  // 見出しなしで書いた文はSとして扱う
+        if (!seen.S && !seen.O && !seen.AP && !seen.G) { sec.S = sec.pre; sec.pre = []; }  // 見出しなしで書いた文はSとして扱う
         sec.pre = sec.pre.filter(function (l) { return !/^\s*【AI下書き/.test(l) && !/^\s*(体温|血圧|脈拍|SpO2|体重)\s*[：:]/i.test(l); });
         var S = trimBlank(sec.S), O = trimBlank(sec.O), AP = trimBlank(sec.AP);
         // S：先生の文の下にツクシの文
@@ -206,9 +207,18 @@
         if (tText.length && !contains(text.join('\n'), tText.join('\n'))) text = text.length ? text.concat([''], tText) : tText;
         var outAP = sharp.length ? sharp.concat(text.length ? [''] : [], text) : text;
         notes.push('所見：先生が書いた文は残して、ツクシの文を足しました');
+        // 居宅療養管理指導：先生の文を残し、ツクシの分を足す
+        var G = trimBlank(sec.G);
+        if (t.G && t.G.length) {
+          var gAdd = t.G.filter(function (l) { return l.trim() && !contains(G.join('\n'), l); });
+          if (gAdd.length) { G = G.length ? G.concat(gAdd) : t.G.slice(); if (seen.G) notes.push('【居宅療養管理指導】：元の文を残して、ツクシの分を足しました'); }
+          else if (seen.G) notes.push('【居宅療養管理指導】：ツクシの分はもう入っていました');
+        }
         var out = trimBlank(sec.pre.slice());
         if (out.length) out.push('');
-        return out.concat(['S)'], S, [''], ['O)'], O, [''], ['A/P)'], outAP).join('\n');
+        var res = out.concat(['S)'], S, [''], ['O)'], O, [''], ['A/P)'], outAP);
+        if (G.length) res = res.concat(['', '【居宅療養管理指導】'], G);
+        return res.join('\n');
       }
     
       // ---- 欄の読み書き ----
@@ -283,14 +293,14 @@
           if (ps.length) { t.AP = ps.concat([''], t.AP); notes.push('＃：前のカルテから ' + ps.length + ' 行を写しました'); }
           else notes.push('＃：前のカルテに＃が見つかりませんでした');
         }
-        t.G = [];
         var merged;
         if (!curText.trim()) {
           // 欄が空：ツクシの文をそのままの形で入れる
           merged = ['S)'].concat(t.S, [''], ['O)'], t.O, [''], ['A/P)'], t.AP).join('\n');
+          if (t.G && t.G.length) { merged += '\n\n【居宅療養管理指導】\n' + t.G.join('\n'); notes.push('【居宅療養管理指導】を入れました'); }
           notes.push('所見：空の欄にツクシの文を入れました');
         } else {
-          merged = mergeDoctor(curText, t, notes);
+          merged = mergeDoctor(curText, t, notes);   // 居宅療養の足し込みも mergeDoctor の中で行う
         }
         merged = merged.replace(/\n{3,}/g, '\n\n');
         setHtml(textToHtml(merged));
@@ -335,19 +345,62 @@
       } else showPaste('');
     })();
   }
+  // ボタンの大きさ（小・中・大）。選ぶとこのPCに保存される。
+  var SIZES = [
+    { n: '小', pad: '6px 12px', fs: 12, br: 8, bd: 2 },
+    { n: '中', pad: '10px 20px', fs: 16, br: 10, bd: 2 },
+    { n: '大', pad: '16px 28px', fs: 22, br: 14, bd: 4 }
+  ];
+  function loadSizeIdx() {
+    try { var v = parseInt(localStorage.getItem('tukusi_gairai_btnsize'), 10); if (v >= 0 && v < SIZES.length) return v; } catch (e) {}
+    return 0; // 既定は「小」
+  }
+  function saveSizeIdx(i) { try { localStorage.setItem('tukusi_gairai_btnsize', '' + i); } catch (e) {} }
+  function applySize(b, i) {
+    var s = SIZES[i];
+    b.style.padding = s.pad;
+    b.style.font = 'bold ' + s.fs + 'px sans-serif';
+    b.style.borderRadius = s.br + 'px';
+    b.style.borderWidth = s.bd + 'px';
+  }
   function addBtn() {
-    if (document.getElementById('tukusi-gairai-btn')) return;
+    if (document.getElementById('tukusi-gairai-wrap')) return;
     if (!document.body) return;
+    var idx = loadSizeIdx();
+
+    var wrap = document.createElement('div');
+    wrap.id = 'tukusi-gairai-wrap';
+    wrap.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:2147482000;display:flex;align-items:flex-end;gap:6px;';
+
     var b = document.createElement('button');
     b.id = 'tukusi-gairai-btn';
     b.type = 'button';
     b.textContent = '外来カルテに入れる';
-    b.title = 'ツクシの文をコピーしてから押してください（版 2026.12.11.3）';
-    b.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:2147482000;background:#ff6a00;color:#fff;border:4px solid #fff;border-radius:14px;padding:18px 30px;font:bold 22px sans-serif;letter-spacing:1px;box-shadow:0 3px 12px rgba(0,0,0,.45);cursor:pointer;';
+    b.title = 'ツクシの文をコピーしてから押してください';
+    b.style.cssText = 'background:#ff6a00;color:#fff;border:2px solid #fff;border-style:solid;border-radius:9px;padding:8px 16px;font:bold 14px sans-serif;letter-spacing:.5px;box-shadow:0 2px 8px rgba(0,0,0,.35);cursor:pointer;';
+    applySize(b, idx);
     b.onmouseover = function () { b.style.background = '#e55300'; };
     b.onmouseout = function () { b.style.background = '#ff6a00'; };
     b.addEventListener('click', function () { runCore(); });
-    document.body.appendChild(b);
+
+    // 大きさ切り替え（クリックで 小→中→大→小）
+    var g = document.createElement('button');
+    g.id = 'tukusi-gairai-size';
+    g.type = 'button';
+    g.textContent = '大きさ:' + SIZES[idx].n;
+    g.title = 'クリックするとボタンの大きさが変わります（小→中→大）。選んだ大きさはこのPCに記憶します。';
+    g.style.cssText = 'background:#fff;color:#ff6a00;border:1px solid #ff6a00;border-radius:7px;padding:3px 7px;font:bold 11px sans-serif;box-shadow:0 1px 4px rgba(0,0,0,.25);cursor:pointer;opacity:.9;';
+    g.addEventListener('click', function (e) {
+      e.stopPropagation();
+      idx = (idx + 1) % SIZES.length;
+      applySize(b, idx);
+      saveSizeIdx(idx);
+      g.textContent = '大きさ:' + SIZES[idx].n;
+    });
+
+    wrap.appendChild(g);
+    wrap.appendChild(b);
+    document.body.appendChild(wrap);
   }
   addBtn();
   setInterval(addBtn, 1500);
