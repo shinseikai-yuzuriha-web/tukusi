@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ツクシ 録音して送る（前田）
 // @namespace    shinseikai
-// @version      2026.12.17.15
+// @version      2026.12.21.1
 // @description  再診/初診のワンクリックで、新しい記録・フォーマット選択・サマリー参照OFF・録音・アップロード・AI生成まで自動。コピーも1クリック。
 // @match        https://tukusi.net/*
 // @grant        none
@@ -206,28 +206,59 @@
   // ---- コピー（出力の文をクリップボードへ。ドラッグなし） ----
   function grabNote() {
     var best = null, bl = 1e9;
-    var all = document.querySelectorAll('div, section, article, pre, p');
+    var all = document.querySelectorAll('div, section, article, pre, p, td');
     for (var i = 0; i < all.length; i++) {
       var tx = all[i].innerText || '';
-      if (/A\/P/.test(tx) && /血圧|体温|バイタル/.test(tx) && (/【説明|現在の処方|継続|処方/.test(tx)) && tx.length < 3000) {
-        if (tx.length < bl) { bl = tx.length; best = tx; }
-      }
+      if (tx.length < 80 || tx.length > 8000) continue;
+      if (/指示\]|フォーマット選択|サマリー参照|音声のみでカルテ/.test(tx)) continue; // テンプレ・UIは除外
+      var looksKarte = /A\/?P/.test(tx) && /血圧|バイタル|体温|脈拍/.test(tx);
+      if (!looksKarte) continue;
+      if (tx.length < bl) { bl = tx.length; best = tx; } // 一番小さい一致＝出力そのもの
     }
     return best ? best.replace(/\u00a0/g, ' ').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim() : null;
   }
-  async function copyNote() {
+  // 同期でコピー（ユーザー操作の中で実行＝一番弾かれにくい）
+  function copyViaExec(text) {
+    try {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;';
+      document.body.appendChild(ta);
+      ta.focus(); ta.select();
+      try { ta.setSelectionRange(0, text.length); } catch (e) {}
+      var ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return !!ok;
+    } catch (e) { return false; }
+  }
+  // 最後の手段：全選択済みのテキスト枠を出す。Ctrl+C で必ず取れる。
+  function showManual(text) {
+    var id = 'tukusi-copy-manual';
+    var old = document.getElementById(id); if (old) old.remove();
+    var d = document.createElement('div'); d.id = id;
+    d.style.cssText = 'position:fixed;left:14px;bottom:210px;z-index:2147483100;width:300px;background:#fff;border:3px solid #c62828;border-radius:10px;box-shadow:0 4px 16px rgba(0,0,0,.45);padding:10px;font:13px/1.5 sans-serif;color:#222;';
+    d.innerHTML = '<div style="font-weight:bold;color:#c62828;margin-bottom:4px">自動コピーできませんでした</div><div style="margin-bottom:6px">下の枠は<b>全選択済み</b>です。<b>Ctrl+C</b> でコピーしてください。</div>';
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.cssText = 'width:100%;height:170px;box-sizing:border-box;font:12px/1.4 monospace;';
+    var btn = document.createElement('button');
+    btn.type = 'button'; btn.textContent = '閉じる';
+    btn.style.cssText = 'margin-top:8px;border:0;border-radius:6px;padding:6px 14px;background:#c62828;color:#fff;font-weight:bold;cursor:pointer;';
+    btn.onclick = function () { d.remove(); };
+    d.appendChild(ta); d.appendChild(btn);
+    document.body.appendChild(d);
+    ta.focus(); ta.select(); try { ta.setSelectionRange(0, text.length); } catch (e) {}
+  }
+  function copyOk() { msg('コピーしました。モバカルクリニックで「外来カルテに入れる」を押してください。', false); }
+  function copyNote() { // async にしない（ユーザー操作の資格を保つ）
     var note = grabNote();
     if (!note) { msg('出力が見つかりませんでした。AI生成が終わってから押してください。', true); return; }
-    var done = false;
-    try { if (navigator.clipboard && navigator.clipboard.writeText) { await navigator.clipboard.writeText(note); done = true; } } catch (e) {}
-    if (!done) {
-      try {
-        var ta = document.createElement('textarea'); ta.value = note; ta.style.position = 'fixed'; ta.style.opacity = '0';
-        document.body.appendChild(ta); ta.select(); document.execCommand('copy'); document.body.removeChild(ta); done = true;
-      } catch (e) {}
+    if (copyViaExec(note)) { copyOk(); return; }                 // ① 同期コピー
+    if (navigator.clipboard && navigator.clipboard.writeText) {   // ② clipboard API
+      navigator.clipboard.writeText(note).then(copyOk, function () { showManual(note); });
+      return;
     }
-    if (done) msg('コピーしました。モバカルクリニックで「外来カルテに入れる」を押してください。', false);
-    else msg('コピーできませんでした。出力をドラッグしてコピーしてください。', true);
+    showManual(note);                                            // ③ 手動（全選択済み）
   }
 
   // ---- 画面 ----
